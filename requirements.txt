@@ -1,0 +1,7 @@
+streamlit
+openpyxl
+opencv-python-headless
+numpy
+pillow
+gspread
+google-auth

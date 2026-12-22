@@ -1,0 +1,16 @@
+# Virtual environment & Python cache
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Secrets & student data — NEVER commit
+service_account.json
+*.xlsx
+*.xls
+*.jpg
+*.jpeg
+*.png
+*.pdf
+runs/
+tickreader.zip
