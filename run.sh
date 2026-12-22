@@ -3,12 +3,11 @@ set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 VENV_PY="$APP_DIR/.venv/bin/python"
-STREAMLIT="$APP_DIR/.venv/bin/streamlit"
 
-if [ ! -x "$STREAMLIT" ]; then
+if [ ! -x "$VENV_PY" ]; then
   echo "Setting up virtual environment..."
   python3 -m venv "$APP_DIR/.venv"
-  "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"
+  "$VENV_PY" -m pip install -r "$APP_DIR/requirements.txt"
 fi
 
 PORT="$("$VENV_PY" -c "
@@ -26,4 +25,4 @@ for p in range(8501, 8600):
 ")"
 
 echo "Starting Tick-box Attendance at http://localhost:$PORT"
-exec "$STREAMLIT" run "$APP_DIR/app.py" --server.port "$PORT"
+exec "$VENV_PY" -m streamlit run "$APP_DIR/app.py" --server.port "$PORT"
