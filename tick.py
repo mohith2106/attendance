@@ -46,6 +46,13 @@ def load_images(data, filename=''):
         im = Image.open(io.BytesIO(data))
     except Exception as e:
         raise ValueError(f'unsupported or unreadable file: {e}') from e
+    # Only TIFF files are multi-page document scans; iPhone JPEGs embed a secondary HDR/gain-map frame in MPO.
+    is_tiff = name.lower().endswith(('.tif', '.tiff')) or im.format == 'TIFF'
+    if not is_tiff:
+        try:
+            return [(name, np.array(ImageOps.exif_transpose(im).convert('RGB')))]
+        except Exception as e:
+            raise ValueError(f'could not decode image: {e}') from e
     frames = []
     try:
         for i, fr in enumerate(ImageSequence.Iterator(im)):
@@ -379,6 +386,70 @@ def read_image(im):
         cy = int(pts[0][1])
         out.append(dict(mark=mark, why=why, p=pts[0], a=pts[1], size=BOX, crop=im[cy-30:cy+31, 60:AX+120]))
     return ids[0]//4, im, out
+
+def _find_tesseract():
+    import shutil
+    for cand in (shutil.which('tesseract'), '/opt/homebrew/bin/tesseract', '/usr/local/bin/tesseract'):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+def match_start_sl(rs, students):
+    """Auto-detect the first roster Sl No on a plain table page by reading printed digits with Tesseract.
+    Returns (start_sl, matched_count) or (None, 0) if Tesseract is unavailable or no confident match is found.
+    """
+    tess = _find_tesseract()
+    if not tess or not rs or not students:
+        return None, 0
+    import re, subprocess, tempfile
+    order_sl = sorted(students)
+    idx_by_roll = {str(students[s][2]).strip().removesuffix('.0'): i for i, s in enumerate(order_sl)}
+    sl_to_idx = {s: i for i, s in enumerate(order_sl)}
+    # Sample up to 6 rows spread across the page for speed and robustness
+    n = len(rs)
+    sample = sorted({0, min(1, n - 1), n // 4, n // 2, (3 * n) // 4, n - 1})
+    votes = {}
+    with tempfile.TemporaryDirectory() as td:
+        for row_i in sample:
+            crop = rs[row_i].get('crop')
+            if crop is None or crop.size == 0: continue
+            # Left 22% of any standard sheet holds Sl No and Roll No.
+            h, w = crop.shape[:2]
+            band = crop[:, :max(80, int(w * 0.22))]
+            g = cv2.cvtColor(band, cv2.COLOR_RGB2GRAY) if band.ndim == 3 else band
+            g = cv2.resize(g, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+            g = cv2.copyMakeBorder(g, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=int(np.percentile(g, 90)))
+            png_path = os.path.join(td, f'r{row_i}.png')
+            cv2.imwrite(png_path, g)
+            try:
+                out = subprocess.check_output(
+                    [tess, png_path, 'stdout', '--psm', '6'],
+                    stderr=subprocess.DEVNULL, timeout=5,
+                ).decode('utf-8', errors='ignore')
+            except Exception:
+                continue
+            nums = re.findall(r'\d+', out)
+            matched_idx = None
+            for tok in nums:
+                if tok in idx_by_roll:
+                    matched_idx = idx_by_roll[tok]
+                    break
+            if matched_idx is None and nums:
+                # Fallback: exact Sl No only if first token matches and is short
+                if len(nums) >= 1 and nums[0].isdigit() and len(nums[0]) <= 4:
+                    sv = int(nums[0])
+                    if sv in sl_to_idx:
+                        matched_idx = sl_to_idx[sv]
+            if matched_idx is not None:
+                start_idx = matched_idx - row_i
+                if 0 <= start_idx < len(order_sl):
+                    votes[start_idx] = votes.get(start_idx, 0) + 1
+    if not votes:
+        return None, 0
+    best_idx, count = max(votes.items(), key=lambda kv: kv[1])
+    if count >= 2 or (len(sample) == 1 and count == 1):
+        return order_sl[best_idx], count
+    return None, 0
 
 def read(data):
     """Returns (page index or None for plain tables, straightened image, one result per row)."""

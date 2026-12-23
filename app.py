@@ -81,11 +81,16 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
                 continue
 
             if page is None:
-                while next_idx < len(order_sl) and order_sl[next_idx] in used_sls:
-                    next_idx += 1
-                default_sl = order_sl[min(next_idx, len(order_sl) - 1)]
+                auto_sl, hits = tick.match_start_sl(rs, students)
+                if auto_sl is not None and auto_sl in order_sl:
+                    default_sl = auto_sl
+                else:
+                    while next_idx < len(order_sl) and order_sl[next_idx] in used_sls:
+                        next_idx += 1
+                    default_sl = order_sl[min(next_idx, len(order_sl) - 1)]
+                hint = f' · auto-matched {hits} roll(s)' if auto_sl is not None else ''
                 start_sl = st.selectbox(
-                    f'First student Sl No on {label} ({len(rs)} row(s) detected)',
+                    f'First student Sl No on {label} ({len(rs)} row(s){hint})',
                     order_sl,
                     index=order_sl.index(default_sl),
                     format_func=lambda s, st_map=students: f'{s} · {st_map[s][2]} · {st_map[s][3]}',
@@ -136,15 +141,16 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
             for item in flagged_rows:
                 sl, r = item['sl'], item['r']
                 badge = 'BOTH BOXES TICKED' if r['why'] == 'both ticked' else 'UNSURE MARK'
-                x, y = st.columns([3, 1.1])
-                x.image(r['crop'], use_container_width=True)
-                picked = y.selectbox(
-                    f'⚠️ {badge} · {sl} · {students[sl][2]} · {students[sl][3]} ({item["file"]})',
-                    ['P', 'A', None],
-                    index=2,
-                    format_func=lambda v: v or 'CHECK',
-                    key=item['key'],
-                )
+                with st.container(border=True):
+                    st.markdown(f'**⚠️ {badge} · {sl} · {students[sl][2]} · {students[sl][3]}** — `{item["file"]}`')
+                    st.image(r['crop'], use_container_width=True)
+                    picked = st.selectbox(
+                        f'Result for {sl} · {students[sl][2]}',
+                        ['P', 'A', None],
+                        index=2,
+                        format_func=lambda v: v or 'CHECK',
+                        key=item['key'],
+                    )
                 final[sl] = picked
                 if picked != r['mark']:
                     overrides.append({
@@ -157,15 +163,16 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
             st.success(f'✅ Read cleanly — {len(clean_rows)} row(s) (Absent shown first, then Present)')
             for item in clean_rows:
                 sl, r = item['sl'], item['r']
-                x, y = st.columns([3, 1.1])
-                x.image(r['crop'], use_container_width=True)
-                picked = y.selectbox(
-                    f'{sl} · {students[sl][2]} · {students[sl][3]} ({r["why"]} · {item["file"]})',
-                    ['P', 'A', None],
-                    index={'P': 0, 'A': 1}[r['mark']],
-                    format_func=lambda v: v or 'CHECK',
-                    key=item['key'],
-                )
+                with st.container(border=True):
+                    st.markdown(f'**{sl} · {students[sl][2]} · {students[sl][3]}** — `{r["why"]}` · `{item["file"]}`')
+                    st.image(r['crop'], use_container_width=True)
+                    picked = st.selectbox(
+                        f'Result for {sl} · {students[sl][2]}',
+                        ['P', 'A', None],
+                        index={'P': 0, 'A': 1}[r['mark']],
+                        format_func=lambda v: v or 'CHECK',
+                        key=item['key'],
+                    )
                 final[sl] = picked
                 if picked != r['mark']:
                     overrides.append({
