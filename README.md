@@ -16,10 +16,8 @@ All image processing runs **100% locally** — no paid AI API keys, no Tesseract
 Requires **Python 3.10+**.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-streamlit run app.py
+./run.sh        # Streamlit frontend (default, http://127.0.0.1:8501)
+./run_flask.sh  # Optional keyboard-first Flask frontend (P, A, arrow keys)
 ```
 
 ### Windows (PowerShell)

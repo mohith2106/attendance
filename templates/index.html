@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="csrf-token" content="{{ csrf }}" />
+<title>Lab attendance</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<header class="hdr">
+  <div class="hdr-inner">
+    <a href="#" class="brand" id="nav-home">Lab attendance</a>
+    <div class="hdr-actions">
+      <button type="button" class="btn-ghost" id="btn-about">About</button>
+      <button type="button" class="btn-ghost" id="btn-theme" aria-label="Toggle theme"></button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <!-- HOME -->
+  <section id="view-home">
+    <h1 class="home-h1">Lab attendance, without the retyping.</h1>
+    <p class="home-desc">Print a tick sheet, mark Present or Absent during the exam, then photograph each page. The app reads the ticks and fills P or A into your attendance workbook, after you check the results.</p>
+    <button type="button" class="btn-primary btn-lg" id="btn-start">Start attendance</button>
+    <div id="home-info-slot"></div>
+  </section>
+
+  <!-- WORKFLOW -->
+  <section id="view-app" hidden>
+    <nav class="stepper" aria-label="Progress">
+      <div class="step" data-step="1"><span class="step-num">1</span>Roster</div>
+      <div class="step" data-step="2"><span class="step-num">2</span>Upload photos</div>
+      <div class="step" data-step="3"><span class="step-num">3</span>Review</div>
+      <div class="step" data-step="4"><span class="step-num">4</span>Summary</div>
+    </nav>
+
+    <!-- STEP 1 -->
+    <div class="panel" id="step-1">
+      <h2 class="step-h">Step 1 of 4 — Upload roster</h2>
+      <p class="muted">Upload your .xlsx attendance workbook. Venue tabs are skipped automatically.</p>
+      <input type="file" id="roster-input" accept=".xlsx" class="file-in" />
+      <div id="roster-msg" class="msg-slot"></div>
+      <div id="roster-info" hidden>
+        <div class="chips" id="roster-chips"></div>
+        <div id="sanity-box" class="note-box" hidden></div>
+        <div class="inline-row">
+          <select id="print-tab" class="sel"></select>
+          <select id="print-paper" class="sel">
+            {% for p in papers %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
+          </select>
+          <a id="print-link" class="btn-secondary" href="#" download>Download printable sheets</a>
+          <button type="button" class="btn-primary" id="to-step-2">Next: Upload photos</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- STEP 2 -->
+    <div class="panel" id="step-2" hidden>
+      <h2 class="step-h">Step 2 of 4 — Upload photos</h2>
+      <p class="muted">Add photos or PDFs of all ticked pages (JPG, PNG, PDF, HEIC, WebP, BMP, TIFF).</p>
+      <input type="file" id="scans-input" accept=".jpg,.jpeg,.png,.pdf,.heic,.heif,.webp,.bmp,.tif,.tiff" multiple class="file-in" />
+      <label class="chk-line"><input type="checkbox" id="blank-check" /> Hold blank rows (nothing ticked) for review instead of marking A</label>
+      <div class="inline-row">
+        <button type="button" class="btn-secondary" id="back-to-1">Back</button>
+        <button type="button" class="btn-primary" id="btn-read">Read pages</button>
+      </div>
+      <div id="scans-msg" class="msg-slot"></div>
+      <div id="page-status"></div>
+    </div>
+
+    <!-- STEP 3 -->
+    <div class="panel" id="step-3" hidden>
+      <h2 class="step-h">Step 3 of 4 — Review</h2>
+      <div class="pin-bar" id="pin-bar"></div>
+      <div class="key-bar">Keys: <kbd>↑</kbd> <kbd>↓</kbd> move row &middot; <kbd>P</kbd> present &middot; <kbd>A</kbd> absent</div>
+
+      <h3 class="sub-h t-warn">Needs your check</h3>
+      <p class="muted">Nothing is pre-selected for doubtful rows. Pick P or A for each.</p>
+      <div id="list-check" class="row-list"></div>
+
+      <details class="sec-details" id="preview-details" open>
+        <summary>Sheet preview (red circles show detected boxes)</summary>
+        <div id="preview-list"></div>
+      </details>
+
+      <details class="sec-details" id="missing-details" hidden>
+        <summary id="missing-sum">Not in uploaded photos</summary>
+        <div id="missing-list" class="muted"></div>
+      </details>
+
+      <h3 class="sub-h t-bad">Absent</h3>
+      <div id="list-absent" class="row-list"></div>
+
+      <details class="sec-details" id="present-details">
+        <summary id="present-sum">Present</summary>
+        <div id="list-present" class="row-list"></div>
+      </details>
+
+      <div class="inline-row footer-row">
+        <button type="button" class="btn-secondary" id="back-to-2">Back to photos</button>
+        <span id="to-step-4-reason" class="muted"></span>
+        <button type="button" class="btn-primary" id="to-step-4" disabled>Continue to summary</button>
+      </div>
+    </div>
+
+    <!-- STEP 4 -->
+    <div class="panel" id="step-4" hidden>
+      <h2 class="step-h">Step 4 of 4 — Summary and download</h2>
+      <div class="kpi-grid" id="summary-kpis"></div>
+      <label class="field-lbl" for="reviewer-name">Your name (saved in the audit log)</label>
+      <input type="text" id="reviewer-name" class="txt-in" placeholder="Example: Prof. Sharma" maxlength="80" />
+      <label class="chk-line"><input type="checkbox" id="paper-ok" /> I compared the roll numbers and results with the paper</label>
+      <div class="inline-row footer-row">
+        <button type="button" class="btn-secondary" id="back-to-3">Back to review</button>
+        <button type="button" class="btn-primary" id="dl-xlsx" disabled>Download attendance sheet</button>
+        <span id="dl-reason" class="muted"></span>
+      </div>
+      <div class="inline-row" id="extra-exports" hidden>
+        <button type="button" class="btn-secondary" id="dl-csv">Download absentee CSV</button>
+        <button type="button" class="btn-secondary" id="dl-pdf">Download summary PDF</button>
+      </div>
+      <div id="export-msg" class="msg-slot"></div>
+    </div>
+  </section>
+</main>
+
+<!-- ABOUT DIALOG (keeps progress untouched) -->
+<dialog id="about-dialog" class="modal">
+  <div class="modal-head">
+    <h2>About lab attendance</h2>
+    <button type="button" class="btn-ghost" id="btn-close-about">Close</button>
+  </div>
+  <div id="about-info-slot"></div>
+</dialog>
+
+<template id="info-tpl">
+  <h3 class="sub-h">How it works</h3>
+  <div class="how-grid">
+    <div class="how-item"><span class="how-num">1</span><div><strong>Print</strong><p>Download tick sheets made from your roster.</p></div></div>
+    <div class="how-item"><span class="how-num">2</span><div><strong>Mark</strong><p>Tick one box for each student.</p></div></div>
+    <div class="how-item"><span class="how-num">3</span><div><strong>Photograph</strong><p>Keep all four corner squares in view.</p></div></div>
+    <div class="how-item"><span class="how-num">4</span><div><strong>Check and download</strong><p>Fix anything flagged, then get the filled sheet.</p></div></div>
+  </div>
+  <h3 class="sub-h">What the marks mean</h3>
+  <table class="marks-tbl">
+    <thead><tr><th>On paper</th><th>Entered in sheet</th></tr></thead>
+    <tbody>
+      <tr><td>Present ticked</td><td><span class="tag t-ok">P</span></td></tr>
+      <tr><td>Absent ticked</td><td><span class="tag t-bad">A</span></td></tr>
+      <tr><td>Nothing ticked</td><td><span class="tag t-bad">A</span></td></tr>
+      <tr><td>Both ticked or unclear</td><td><span class="tag t-warn">You decide</span></td></tr>
+    </tbody>
+  </table>
+  <h3 class="sub-h">Good to know</h3>
+  <ul class="good-list">
+    <li>It can make mistakes, so compare the results with the paper.</li>
+    <li>Use flat pages and even light.</li>
+    <li>Your original workbook is not changed; you download a filled copy.</li>
+    <li>Student data is processed locally on this computer (<code>127.0.0.1</code>). Files stay on your Mac. Audit logs are saved in <code>runs/</code> with owner-only permissions.</li>
+  </ul>
+</template>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

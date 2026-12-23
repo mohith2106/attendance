@@ -3,6 +3,7 @@ import io
 import os
 import time
 import streamlit as st
+import reports
 import security
 import tick
 
@@ -17,15 +18,14 @@ if 'theme' not in st.session_state:
     qp_theme = st.query_params.get('theme')
     st.session_state.theme = qp_theme if qp_theme in ('light', 'dark') else 'auto'
 
-if 'started' not in st.session_state:
-    st.session_state.started = False
+for k, v in (('started', False), ('bulk_undo', None), ('gs_preview', None), ('loaded_session', None)):
+    if k not in st.session_state:
+        st.session_state[k] = v
 
 
 def _toggle_theme():
-    cur = st.session_state.theme
-    nxt = 'light' if cur == 'dark' else 'dark'
-    st.session_state.theme = nxt
-    st.query_params['theme'] = nxt
+    st.session_state.theme = 'light' if st.session_state.theme == 'dark' else 'dark'
+    st.query_params['theme'] = st.session_state.theme
 
 
 def _theme_css(mode):
@@ -99,20 +99,15 @@ def _theme_css(mode):
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
         font-size: 16px;
     }}
-
-    header[data-testid="stHeader"] {{
-        background: transparent !important;
-    }}
-
+    header[data-testid="stHeader"] {{ background: transparent !important; }}
     section[data-testid="stSidebar"], section[data-testid="stSidebar"] > div {{
         background: var(--surface) !important;
         border-right: 1px solid var(--border);
         color: var(--text) !important;
     }}
-
     .block-container {{
-        max-width: 1080px;
-        padding-top: 1.25rem;
+        max-width: 1120px;
+        padding-top: 1.2rem;
         padding-bottom: 3.5rem;
     }}
 
@@ -126,8 +121,11 @@ def _theme_css(mode):
         font-size: 0.9375rem;
     }}
 
-    /* Header bar */
+    /* Header */
     .brand-mark {{
+        display: inline-flex;
+        align-items: center;
+        gap: 0.55rem;
         font-size: 1.0625rem;
         font-weight: 700;
         letter-spacing: -0.01em;
@@ -137,14 +135,32 @@ def _theme_css(mode):
     .header-rule {{
         border: 0;
         border-top: 1px solid var(--border);
-        margin: 0.65rem 0 1.5rem 0;
+        margin: 0.6rem 0 1.4rem 0;
     }}
 
-    /* Home page */
-    .home-wrap {{
-        max-width: 820px;
-        padding: 0.5rem 0 1rem 0;
+    /* Pinned review progress strip */
+    .pin-bar {{
+        position: sticky;
+        top: 0;
+        z-index: 50;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.55rem 0.9rem;
+        margin: 0.5rem 0 1rem 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem 1.25rem;
+        font-size: 0.95rem;
+        font-variant-numeric: tabular-nums;
     }}
+    .pin-ok {{ color: var(--ok); font-weight: 600; }}
+    .pin-bad {{ color: var(--bad); font-weight: 600; }}
+    .pin-warn {{ color: var(--warn); font-weight: 600; }}
+    .pin-muted {{ color: var(--text-2); }}
+
+    /* Home page */
+    .home-wrap {{ max-width: 820px; padding: 0.5rem 0 1rem 0; }}
     .home-h1 {{
         font-size: 2.25rem;
         font-weight: 700;
@@ -158,21 +174,16 @@ def _theme_css(mode):
         line-height: 1.6;
         color: var(--text-2);
         max-width: 660px;
-        margin: 0 0 2rem 0;
+        margin: 0 0 1.85rem 0;
     }}
     .sec-h {{
         font-size: 1.125rem;
         font-weight: 650;
         letter-spacing: -0.01em;
         color: var(--text);
-        margin: 2.25rem 0 0.85rem 0;
+        margin: 2rem 0 0.75rem 0;
     }}
-
-    .how-grid {{
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 0.85rem;
-    }}
+    .how-grid {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.85rem; }}
     .how-item {{
         background: var(--surface);
         border: 1px solid var(--border);
@@ -185,31 +196,17 @@ def _theme_css(mode):
     }}
     .how-item:hover {{ border-color: var(--border-strong); }}
     .how-icon {{
-        width: 34px;
-        height: 34px;
+        width: 34px; height: 34px;
         border: 1px solid var(--border);
         border-radius: 8px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
+        display: flex; align-items: center; justify-content: center;
         flex-shrink: 0;
         background: var(--surface-alt);
         color: var(--accent);
     }}
-    .how-title {{
-        font-size: 1rem;
-        font-weight: 650;
-        color: var(--text);
-        margin: 0 0 0.2rem 0;
-    }}
-    .how-text {{
-        font-size: 0.95rem;
-        color: var(--text-2);
-        margin: 0;
-        line-height: 1.45;
-    }}
+    .how-title {{ font-size: 1rem; font-weight: 650; color: var(--text); margin: 0 0 0.2rem 0; }}
+    .how-text {{ font-size: 0.95rem; color: var(--text-2); margin: 0; line-height: 1.45; }}
 
-    /* Marks table */
     .marks-tbl {{
         width: 100%;
         border-collapse: collapse;
@@ -225,12 +222,7 @@ def _theme_css(mode):
         font-size: 1rem;
     }}
     .marks-tbl tr:last-child td {{ border-bottom: 0; }}
-    .marks-tbl th {{
-        background: var(--surface-alt);
-        font-weight: 600;
-        color: var(--text-2);
-        font-size: 0.9rem;
-    }}
+    .marks-tbl th {{ background: var(--surface-alt); font-weight: 600; color: var(--text-2); font-size: 0.9rem; }}
 
     .good-list {{
         background: var(--surface);
@@ -239,115 +231,58 @@ def _theme_css(mode):
         padding: 0.9rem 1.25rem 0.9rem 2rem;
         margin: 0;
     }}
-    .good-list li {{
-        color: var(--text);
-        margin: 0.45rem 0;
-        font-size: 0.98rem;
-    }}
+    .good-list li {{ color: var(--text); margin: 0.45rem 0; font-size: 0.98rem; }}
 
     /* Stepper */
     .stepper {{
         display: grid;
         grid-template-columns: repeat(4, 1fr);
         gap: 0.6rem;
-        margin: 0 0 1.4rem 0;
+        margin: 0 0 1.35rem 0;
     }}
     .step {{
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 8px;
         padding: 0.6rem 0.85rem;
-        display: flex;
-        align-items: center;
-        gap: 0.55rem;
-        font-size: 0.9375rem;
-        font-weight: 500;
+        display: flex; align-items: center; gap: 0.55rem;
+        font-size: 0.9375rem; font-weight: 500;
         color: var(--text-2);
         transition: border-color 150ms ease, background-color 150ms ease;
     }}
-    .step.active {{
-        border-color: var(--accent);
-        background: var(--accent-soft);
-        color: var(--text);
-        font-weight: 650;
-    }}
-    .step.done {{
-        border-color: var(--ok-border);
-        background: var(--ok-bg);
-        color: var(--ok);
-    }}
+    .step.active {{ border-color: var(--accent); background: var(--accent-soft); color: var(--text); font-weight: 650; }}
+    .step.done {{ border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok); }}
     .step-num {{
-        width: 22px;
-        height: 22px;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 0.82rem;
-        font-weight: 700;
-        background: var(--surface-alt);
-        color: var(--text-2);
-        flex-shrink: 0;
+        width: 22px; height: 22px; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-size: 0.82rem; font-weight: 700;
+        background: var(--surface-alt); color: var(--text-2); flex-shrink: 0;
     }}
     .step.active .step-num {{ background: var(--accent); color: var(--accent-fg); }}
     .step.done .step-num {{ background: var(--ok); color: var(--bg); }}
 
-    /* Summary metrics */
-    .kpi-grid {{
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 0.75rem;
-        margin: 0.85rem 0 1rem 0;
-    }}
-    .kpi {{
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 0.9rem 1rem;
-    }}
-    .kpi-label {{
-        font-size: 0.85rem;
-        font-weight: 600;
-        color: var(--text-2);
-        margin-bottom: 0.25rem;
-    }}
-    .kpi-val {{
-        font-size: 1.75rem;
-        font-weight: 700;
-        font-variant-numeric: tabular-nums;
-        line-height: 1.15;
-    }}
-    .c-ok {{ color: var(--ok); }}
-    .c-bad {{ color: var(--bad); }}
-    .c-warn {{ color: var(--warn); }}
-    .c-text {{ color: var(--text); }}
+    /* KPIs */
+    .kpi-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin: 0.75rem 0 1rem 0; }}
+    .kpi {{ background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem 1rem; }}
+    .kpi-label {{ font-size: 0.85rem; font-weight: 600; color: var(--text-2); margin-bottom: 0.2rem; }}
+    .kpi-val {{ font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }}
+    .c-ok {{ color: var(--ok); }} .c-bad {{ color: var(--bad); }} .c-warn {{ color: var(--warn); }} .c-text {{ color: var(--text); }}
 
-    /* Status labels */
+    /* Tags */
     .tag {{
-        display: inline-block;
-        padding: 0.14rem 0.52rem;
-        border-radius: 8px;
-        font-size: 0.8125rem;
-        font-weight: 650;
-        margin-right: 0.4rem;
-        vertical-align: middle;
-        border: 1px solid transparent;
+        display: inline-block; padding: 0.12rem 0.48rem; border-radius: 6px;
+        font-size: 0.8rem; font-weight: 650; margin-right: 0.35rem;
+        vertical-align: middle; border: 1px solid transparent;
     }}
     .t-ok {{ background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }}
     .t-bad {{ background: var(--bad-bg); color: var(--bad); border-color: var(--bad-border); }}
     .t-warn {{ background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }}
     .t-neutral {{ background: var(--surface-alt); color: var(--text-2); border-color: var(--border); font-weight: 500; }}
-
-    .tab-chips {{ display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0.5rem 0 0.9rem 0; }}
-    .tab-chip {{
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 0.28rem 0.7rem;
-        font-size: 0.9rem;
-        color: var(--text);
-        font-variant-numeric: tabular-nums;
-    }}
+    .tab-chips {{ display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0.45rem 0 0.85rem 0; }}
+    .tab-chip {{ background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.26rem 0.68rem; font-size: 0.9rem; color: var(--text); font-variant-numeric: tabular-nums; }}
+    .roll-num {{ font-variant-numeric: tabular-nums; font-weight: 650; font-size: 1rem; }}
+    .row-name {{ font-weight: 500; color: var(--text); font-size: 0.98rem; line-height: 1.3; }}
+    .row-meta {{ font-size: 0.84rem; color: var(--text-2); margin-top: 0.15rem; }}
 
     /* Surfaces & borders */
     div[data-testid="stVerticalBlockBorderWrapper"] {{
@@ -359,7 +294,7 @@ def _theme_css(mode):
         background: var(--surface) !important;
         border: 1px solid var(--border) !important;
         border-radius: 8px !important;
-        padding: 0.6rem 0.85rem;
+        padding: 0.55rem 0.8rem;
     }}
     [data-testid="stFileUploader"] section {{
         background: var(--surface-alt) !important;
@@ -371,12 +306,9 @@ def _theme_css(mode):
         border: 1px solid var(--border) !important;
         border-radius: 8px !important;
     }}
-    [data-testid="stExpander"] summary {{
-        color: var(--text) !important;
-        font-weight: 600;
-    }}
+    [data-testid="stExpander"] summary {{ color: var(--text) !important; font-weight: 600; }}
 
-    /* Inputs & selects */
+    /* Inputs, selects & dark-mode dropdown popups */
     div[data-baseweb="select"] > div,
     div[data-baseweb="input"] > div,
     div[data-baseweb="base-input"] {{
@@ -385,15 +317,30 @@ def _theme_css(mode):
         border-radius: 8px !important;
         color: var(--text) !important;
     }}
-    input, textarea {{
+    div[data-baseweb="popover"],
+    div[data-baseweb="popover"] > div,
+    ul[role="listbox"],
+    div[role="listbox"] {{
+        background: var(--surface) !important;
+        border: 1px solid var(--border-strong) !important;
         color: var(--text) !important;
-        font-size: 16px !important;
+        border-radius: 8px !important;
     }}
+    li[role="option"], div[role="option"] {{
+        background: var(--surface) !important;
+        color: var(--text) !important;
+    }}
+    li[role="option"]:hover, li[role="option"][aria-selected="true"],
+    div[role="option"]:hover, div[role="option"][aria-selected="true"] {{
+        background: var(--accent-soft) !important;
+        color: var(--text) !important;
+    }}
+    input, textarea {{ color: var(--text) !important; font-size: 16px !important; }}
 
     /* Buttons */
     .stButton > button, .stDownloadButton > button {{
         border-radius: 8px !important;
-        font-size: 1rem !important;
+        font-size: 0.96rem !important;
         font-weight: 600 !important;
         min-height: 44px;
         border: 1px solid var(--border-strong) !important;
@@ -432,24 +379,14 @@ def _theme_css(mode):
         outline-offset: 2px !important;
     }}
 
-    /* Keep photo crops strictly in original colours (never inverted) */
+    /* Keep photo crops in original colours (never inverted) */
     [data-testid="stImage"] img {{
         filter: none !important;
         border: 1px solid var(--border);
         border-radius: 6px;
         background: #FFFFFF;
     }}
-
-    /* Alerts */
-    div[data-testid="stAlert"] {{
-        border-radius: 8px !important;
-        border: 1px solid var(--border) !important;
-    }}
-
-    .roll-num {{
-        font-variant-numeric: tabular-nums;
-        font-weight: 650;
-    }}
+    div[data-testid="stAlert"] {{ border-radius: 8px !important; border: 1px solid var(--border) !important; }}
 
     @media (max-width: 720px) {{
         .home-h1 {{ font-size: 1.75rem; }}
@@ -463,12 +400,13 @@ def _theme_css(mode):
 
 st.markdown(_theme_css(st.session_state.theme), unsafe_allow_html=True)
 
-# ── Shared Home / About content (rendered both on Home page and About dialog) ─
 _ICONS = {
     'print': '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
     'mark': '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><polyline points="8 12 11 15 16 9"/></svg>',
     'photo': '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>',
     'check': '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 11 17 15 13"/></svg>',
+    'sun': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="4.9" y1="4.9" x2="7" y2="7"/><line x1="17" y1="17" x2="19.1" y2="19.1"/><line x1="4.9" y1="19.1" x2="7" y2="17"/><line x1="17" y1="7" x2="19.1" y2="4.9"/></svg>',
+    'moon': '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
 }
 
 
@@ -476,34 +414,10 @@ def _render_info_sections():
     st.markdown(f"""
     <div class="sec-h">How it works</div>
     <div class="how-grid">
-      <div class="how-item">
-        <div class="how-icon">{_ICONS['print']}</div>
-        <div>
-          <p class="how-title">1. Print</p>
-          <p class="how-text">Download tick sheets made from your roster.</p>
-        </div>
-      </div>
-      <div class="how-item">
-        <div class="how-icon">{_ICONS['mark']}</div>
-        <div>
-          <p class="how-title">2. Mark</p>
-          <p class="how-text">Tick one box for each student.</p>
-        </div>
-      </div>
-      <div class="how-item">
-        <div class="how-icon">{_ICONS['photo']}</div>
-        <div>
-          <p class="how-title">3. Photograph</p>
-          <p class="how-text">Keep all four corner squares in view.</p>
-        </div>
-      </div>
-      <div class="how-item">
-        <div class="how-icon">{_ICONS['check']}</div>
-        <div>
-          <p class="how-title">4. Check and download</p>
-          <p class="how-text">Fix anything flagged, then get the filled sheet.</p>
-        </div>
-      </div>
+      <div class="how-item"><div class="how-icon">{_ICONS['print']}</div><div><p class="how-title">1. Print</p><p class="how-text">Download tick sheets made from your roster.</p></div></div>
+      <div class="how-item"><div class="how-icon">{_ICONS['mark']}</div><div><p class="how-title">2. Mark</p><p class="how-text">Tick one box for each student.</p></div></div>
+      <div class="how-item"><div class="how-icon">{_ICONS['photo']}</div><div><p class="how-title">3. Photograph</p><p class="how-text">Keep all four corner squares in view.</p></div></div>
+      <div class="how-item"><div class="how-icon">{_ICONS['check']}</div><div><p class="how-title">4. Check and download</p><p class="how-text">Fix anything flagged, then get the filled sheet.</p></div></div>
     </div>
 
     <div class="sec-h">What the marks mean</div>
@@ -522,7 +436,7 @@ def _render_info_sections():
       <li>It can make mistakes, so compare the results with the paper.</li>
       <li>Use flat pages and even light.</li>
       <li>Your original workbook is not changed; you download a filled copy.</li>
-      <li>Student data is processed locally on this computer (<code>127.0.0.1</code>). Photos and workbooks are not sent anywhere unless you choose to update a Google Sheet. Audit logs are saved locally in <code>runs/</code> with owner-only file permissions.</li>
+      <li>Student data is processed locally on this computer (<code>127.0.0.1</code>). Photos and workbooks are not sent anywhere unless you choose to update a Google Sheet. Audit logs and saved sessions are stored locally in <code>runs/</code> with owner-only permissions.</li>
     </ul>
     """, unsafe_allow_html=True)
 
@@ -537,24 +451,25 @@ def _open_about():
     _render_info_sections()
 
 
-# ── Header bar (always present with About link & Sun/Moon toggle) ─────────────
-h_brand, h_spacer, h_about, h_theme = st.columns([3.5, 3.5, 1.3, 1.4])
+# ── Header bar with About link and Sun/Moon icon toggle ───────────────────────
+is_dark = st.session_state.theme == 'dark'
+h_brand, h_spacer, h_about, h_icon, h_theme = st.columns([3.5, 3.4, 1.15, 0.35, 1.25])
 with h_brand:
     st.markdown('<div class="brand-mark">Lab attendance</div>', unsafe_allow_html=True)
 with h_about:
     if st.button('About', key='hdr_about', use_container_width=True):
         _open_about()
+with h_icon:
+    st.markdown(f'<div style="padding-top:0.65rem;color:var(--text-2);">{_ICONS["sun" if is_dark else "moon"]}</div>', unsafe_allow_html=True)
 with h_theme:
-    cur_t = st.session_state.theme
-    toggle_label = 'Light mode' if cur_t == 'dark' else 'Dark mode'
-    if st.button(toggle_label, key='hdr_theme', use_container_width=True):
+    if st.button('Light' if is_dark else 'Dark', key='hdr_theme', use_container_width=True):
         _toggle_theme()
         st.rerun()
 
 st.markdown('<hr class="header-rule" />', unsafe_allow_html=True)
 
 
-# ── Optional coordinator password gate (ATTENDANCE_PASSWORD env var) ──────────
+# ── Optional password gate ────────────────────────────────────────────────────
 expected_pw = security.configured_password()
 if expected_pw:
     if 'auth_ok' not in st.session_state:
@@ -584,7 +499,7 @@ if expected_pw:
         st.stop()
 
 
-# ── Home page (shown before starting the upload steps) ────────────────────────
+# ── Home page ─────────────────────────────────────────────────────────────────
 if not st.session_state.started:
     st.markdown("""
     <div class="home-wrap">
@@ -599,13 +514,18 @@ if not st.session_state.started:
     st.stop()
 
 
-# ── Sidebar settings (kept quiet and collapsed by default) ────────────────────
+# ── Sidebar settings ──────────────────────────────────────────────────────────
 with st.sidebar:
     st.markdown('**Settings**')
     blank_as_check = st.toggle(
         'Hold blank rows for review',
         value=False,
         help='When on, rows where neither box is ticked stay undecided instead of defaulting to A.',
+    )
+    show_zoom = st.toggle(
+        'Show zoomed P/A boxes',
+        value=True,
+        help='Shows a 2x zoomed crop of the Present and Absent boxes beside each row.',
     )
     if st.button('Back to home', use_container_width=True):
         st.session_state.started = False
@@ -638,7 +558,7 @@ def render_kpis(present, absent, check, total):
 
 stepper_slot = st.empty()
 
-# ── Step 1: Upload Roster ─────────────────────────────────────────────────────
+# ── Step 1: Upload Roster + Sanity Check + Saved Sessions ─────────────────────
 st.markdown('<div class="sec-h" style="margin-top:0.25rem;">Step 1 of 4 — Upload roster</div>', unsafe_allow_html=True)
 book = st.file_uploader('Roster workbook (.xlsx)', type='xlsx')
 if not book:
@@ -664,14 +584,34 @@ if not available_tabs:
     st.stop()
 
 master = tick.build_master_roster(book_bytes, tabs=available_tabs)
-chips_html = ''.join(
-    f'<span class="tab-chip">{html.escape(t)}: {len(master["by_tab"][t])}</span>'
-    for t in master['tabs']
-)
-st.markdown(
-    f'<div class="tab-chips"><span class="tab-chip"><strong>{len(master["records"])} students</strong></span>{chips_html}</div>',
-    unsafe_allow_html=True,
-)
+chips_html = ''.join(f'<span class="tab-chip">{html.escape(t)}: {len(master["by_tab"][t])}</span>' for t in master['tabs'])
+st.markdown(f'<div class="tab-chips"><span class="tab-chip"><strong>{len(master["records"])} students</strong></span>{chips_html}</div>', unsafe_allow_html=True)
+
+# Item #5: Pre-upload workbook sanity check
+sanity = reports.check_workbook_sanity(book_bytes, master)
+if sanity['duplicate_rolls'] or sanity['missing_names'] or sanity['prefilled']:
+    with st.expander('Workbook check notes', expanded=bool(sanity['duplicate_rolls'])):
+        if sanity['duplicate_rolls']:
+            st.warning(f"Duplicate roll number(s) found: {len(sanity['duplicate_rolls'])}. Check before exporting.")
+            for rk, locs in list(sanity['duplicate_rolls'].items())[:20]:
+                st.caption(f"{rk}: {', '.join(locs)}")
+        if sanity['prefilled']:
+            st.info(f"{len(sanity['prefilled'])} cell(s) already have a value in the Signature column and will be overwritten only if matched.")
+        if sanity['missing_names']:
+            st.caption(f"{len(sanity['missing_names'])} row(s) are missing a student name.")
+        if sanity['skipped_tabs']:
+            st.caption(f"Skipped non-roster tab(s): {', '.join(sanity['skipped_tabs'])}")
+
+# Item #4: Resume saved review session for this workbook
+saved_sessions = reports.list_sessions(book_bytes)
+if saved_sessions:
+    with st.expander(f'Resume a saved session ({len(saved_sessions)} found)', expanded=False):
+        s_opts = [fn for fn, _ in saved_sessions]
+        s_pick = st.selectbox('Saved session', s_opts, format_func=lambda fn: f"{fn} ({len(dict(saved_sessions)[fn]['decisions'])} rows)")
+        if st.button('Load saved decisions'):
+            data_s = dict(saved_sessions)[s_pick]
+            st.session_state.loaded_session = data_s['decisions']
+            st.success(f"Loaded {len(data_s['decisions'])} saved decision(s) from {data_s['saved_at']}.")
 
 with st.expander('Download printable tick sheets (black on white)', expanded=False):
     c1, c2, c3 = st.columns([1.8, 1, 1.3])
@@ -698,9 +638,11 @@ scans = st.file_uploader(
     key='unified_scans',
 )
 if not scans:
-    with stepper_slot:
-        render_stepper(2)
-    st.stop()
+    # Allow finishing directly from a loaded saved session without re-uploading photos
+    if not st.session_state.loaded_session:
+        with stepper_slot:
+            render_stepper(2)
+        st.stop()
 
 t_start = time.time()
 raw_items = []
@@ -710,7 +652,7 @@ warnings = []
 dedup_skipped = 0
 by_uid = {}
 
-for f in scans:
+for f in (scans or []):
     data = f.getvalue()
     safe_name = security.sanitize_filename(f.name)
     try:
@@ -806,7 +748,23 @@ for f in scans:
                 'key': f'img_{f.file_id}_{p_idx}_{idx_r}_{rec["uid"]}',
             })
 
-# Deduplicate repeated students and flag any conflicting marks
+# If resumed from saved session with no new scans, synthesize items from master roster
+if not raw_items and st.session_state.loaded_session:
+    saved_map = st.session_state.loaded_session
+    rec_by_uid = {rec['uid']: rec for rec in master['records']}
+    for uid, d in saved_map.items():
+        if uid in rec_by_uid:
+            raw_items.append({
+                'file': 'saved session',
+                'rec': rec_by_uid[uid],
+                'match_method': 'saved session',
+                'mark': d.get('final'),
+                'why': d.get('why', 'saved'),
+                'p': (0, 0), 'a': (0, 0), 'size': 20, 'crop': None,
+                'key': f'sav_{uid}',
+            })
+
+# Deduplicate repeated students and flag conflicts
 dedup_items = []
 for it in raw_items:
     uid = it['rec']['uid']
@@ -820,6 +778,14 @@ for it in raw_items:
         continue
     by_uid[uid] = it
     dedup_items.append(it)
+
+# Apply saved decisions for matching UIDs when scans + saved session are both present
+if st.session_state.loaded_session and scans:
+    saved_map = st.session_state.loaded_session
+    for it in dedup_items:
+        s_dec = saved_map.get(it['rec']['uid'])
+        if s_dec and s_dec.get('final') in ('P', 'A') and it['key'] not in st.session_state:
+            st.session_state[it['key']] = s_dec['final']
 
 elapsed = time.time() - t_start
 
@@ -847,51 +813,92 @@ def _flag_rank(it):
 flagged_rows = sorted([it for it in dedup_items if it['mark'] is None], key=lambda it: (_flag_rank(it), it['rec']['tab'], it['rec']['sl']))
 clean_rows = sorted([it for it in dedup_items if it['mark'] is not None], key=lambda it: ({'A': 0, 'P': 1}[it['mark']], it['rec']['tab'], it['rec']['sl']))
 
-overrides = []
-final_items = []
+
+def _render_compact_row(it, is_flagged=False):
+    """Compact single-line desktop row: Roll | Name | Row photo + optional 2x P/A zoom | P / A."""
+    rec = it['rec']
+    cur = st.session_state.get(it['key'], None if is_flagged else it['mark'])
+    if cur is None:
+        t_cls = 't-bad' if (it['why'] == 'both ticked' or 'conflict' in it['why']) else 't-warn'
+        t_lbl = f'Check: {it["why"]}'
+    elif cur == 'A':
+        t_cls, t_lbl = 't-bad', 'Absent'
+    else:
+        t_cls, t_lbl = 't-ok', 'Present'
+
+    with st.container(border=True):
+        c_roll, c_name, c_img, c_mark = st.columns([1.15, 2.0, 3.6, 1.35])
+        with c_roll:
+            st.markdown(f'<div class="roll-num">{html.escape(rec["roll"])}</div><div class="row-meta">{html.escape(rec["tab"])} · #{rec["sl"]}</div>', unsafe_allow_html=True)
+        with c_name:
+            st.markdown(f'<div class="row-name">{html.escape(rec["name"])}</div><span class="tag {t_cls}">{html.escape(t_lbl)}</span>', unsafe_allow_html=True)
+        with c_img:
+            if it['crop'] is not None:
+                if show_zoom:
+                    z = reports.zoom_checkbox_strip(it['crop'])
+                    ci1, ci2 = st.columns([2.2, 1.1])
+                    ci1.image(it['crop'], use_container_width=True)
+                    if z is not None:
+                        ci2.image(z, use_container_width=True, caption='P / A zoom')
+                else:
+                    st.image(it['crop'], use_container_width=True)
+            else:
+                st.caption('From saved session (no image crop).')
+        with c_mark:
+            idx = None if cur is None else (0 if cur == 'P' else 1)
+            picked = st.radio(
+                f'Mark {rec["roll"]}',
+                ['P', 'A'],
+                index=idx,
+                horizontal=True,
+                key=it['key'],
+                label_visibility='collapsed',
+            )
+    return picked
+
 
 # ── Step 3: Review ────────────────────────────────────────────────────────────
 st.markdown('<div class="sec-h">Step 3 of 4 — Review</div>', unsafe_allow_html=True)
+pin_slot = st.empty()
+
+overrides = []
+final_items = []
 
 # 3A: Needs your check (never pre-selected)
 if flagged_rows:
     st.warning(f'{len(flagged_rows)} row(s) to check. Nothing is pre-selected — pick P or A for each row below.')
     for it in flagged_rows:
-        rec = it['rec']
-        is_strong = it['why'] == 'both ticked' or 'conflict' in it['why']
-        b_cls = 't-bad' if is_strong else 't-warn'
-        with st.container(border=True):
-            st.markdown(
-                f'<span class="tag {b_cls}">Check: {html.escape(it["why"])}</span>'
-                f'<span class="tag t-neutral">{html.escape(rec["tab"])}</span>'
-                f'<span class="roll-num">{html.escape(rec["roll"])}</span> · {html.escape(rec["name"])} '
-                f'<span class="tag t-neutral">{html.escape(it["file"])}</span>',
-                unsafe_allow_html=True,
-            )
-            st.image(it['crop'], use_container_width=True)
-            picked = st.radio(
-                f'Mark for {rec["roll"]} ({rec["name"]})',
-                ['P', 'A'],
-                index=None,
-                horizontal=True,
-                key=it['key'],
-            )
+        picked = _render_compact_row(it, is_flagged=True)
         final_items.append({**it, 'final': picked})
         if picked != it['mark']:
+            rec = it['rec']
             overrides.append({'tab': rec['tab'], 'sl': rec['sl'], 'roll': rec['roll'], 'name': rec['name'], 'auto': f'CHECK ({it["why"]})', 'final': picked or 'CHECK'})
 
-# Collect clean rows
+# Collect clean rows (widgets below update session_state; read latest value here)
 for it in clean_rows:
-    key = it['key']
-    picked = st.session_state.get(key, it['mark'])
+    picked = st.session_state.get(it['key'], it['mark'])
     final_items.append({**it, 'final': picked})
     if picked != it['mark']:
         rec = it['rec']
         overrides.append({'tab': rec['tab'], 'sl': rec['sl'], 'roll': rec['roll'], 'name': rec['name'], 'auto': it['mark'], 'final': picked or 'CHECK'})
 
+# Item #10: Pinned review progress strip
 tot_p = sum(1 for x in final_items if x['final'] == 'P')
 tot_a = sum(1 for x in final_items if x['final'] == 'A')
 pending_total = len(read_errors) + sum(1 for x in final_items if x['final'] is None)
+checked_count = len(final_items) - sum(1 for x in final_items if x['final'] is None)
+
+with pin_slot:
+    st.markdown(
+        f'<div class="pin-bar">'
+        f'<span class="pin-muted">{checked_count} of {len(final_items)} decided</span>'
+        f'<span class="pin-warn">{pending_total} to check</span>'
+        f'<span class="pin-bad">{tot_a} absent</span>'
+        f'<span class="pin-ok">{tot_p} present</span>'
+        f'<span class="pin-muted">{len(overrides)} changed</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 
 with stepper_slot:
     render_stepper(3 if pending_total > 0 else 4)
@@ -917,31 +924,37 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 3B: Detected sheet previews (red circles for P/A, orange double circles for check)
+# Item #1: Unaccounted-students check
+matched_uids = {x['rec']['uid'] for x in final_items}
+missing_students = reports.unaccounted_students(master, matched_uids)
+if missing_students:
+    miss_by_tab = {}
+    for rec in missing_students:
+        miss_by_tab[rec['tab']] = miss_by_tab.get(rec['tab'], 0) + 1
+    miss_desc = ', '.join(f'{t}: {c}' for t, c in miss_by_tab.items())
+    with st.expander(f'Not in uploaded photos ({len(missing_students)} student(s): {miss_desc})', expanded=False):
+        st.caption('These students are in your workbook but were not found on any uploaded page. They will not be changed on export.')
+        st.dataframe(
+            [{'Batch': r['tab'], 'Sl No': r['sl'], 'Roll No.': r['roll'], 'Student Name': r['name']} for r in missing_students],
+            use_container_width=True, hide_index=True, height=min(320, 42 + 35 * len(missing_students)),
+        )
+
+# 3B: Detected sheet preview (red circles for P/A, orange double circles for check)
 if page_previews:
     st.markdown('<div class="sec-h">Sheet preview</div>', unsafe_allow_html=True)
     st.caption('Red circles show detected P and A boxes. Orange double circles show rows to check.')
-    show_all_pages = st.toggle(
-        'Show all pages',
-        value=len(page_previews) <= 10,
-        key='show_all_previews',
-    ) if len(page_previews) > 1 else True
+    show_all_pages = st.toggle('Show all pages', value=len(page_previews) <= 10, key='show_all_previews') if len(page_previews) > 1 else True
     if show_all_pages:
         for fname, lbl_im in page_previews:
             with st.container(border=True):
                 st.caption(fname)
                 st.image(lbl_im, use_container_width=True)
     else:
-        p_idx_sel = st.selectbox(
-            'Choose a page to view',
-            list(range(len(page_previews))),
-            format_func=lambda i: page_previews[i][0],
-            key='preview_page_sel',
-        )
+        p_idx_sel = st.selectbox('Choose a page to view', list(range(len(page_previews))), format_func=lambda i: page_previews[i][0], key='preview_page_sel')
         with st.container(border=True):
             st.image(page_previews[p_idx_sel][1], use_container_width=True)
 
-# 3C: Absent and Present lists (Absent open, Present collapsed by default)
+# 3C: Absent open, Present collapsed, plus search + bulk Mark P/A with Undo
 if clean_rows:
     st.markdown('<div class="sec-h">Matched rows</div>', unsafe_allow_html=True)
     f1, f2 = st.columns([2, 1])
@@ -958,10 +971,35 @@ if clean_rows:
         if query and query not in f'{rec["sl"]} {rec["roll"]} {rec["name"]} {rec["tab"]}'.lower(): continue
         filtered.append(x)
 
+    # Item #3: Bulk mark filtered clean rows with Undo (never touches doubtful rows)
+    b1, b2, b3, b4 = st.columns([1.2, 1.2, 1.2, 2.4])
+    with b1:
+        if st.button('Mark filtered as P', key='bulk_p', disabled=not filtered, use_container_width=True):
+            st.session_state.bulk_undo = {x['key']: st.session_state.get(x['key'], x['mark']) for x in filtered}
+            for x in filtered:
+                st.session_state[x['key']] = 'P'
+            st.rerun()
+    with b2:
+        if st.button('Mark filtered as A', key='bulk_a', disabled=not filtered, use_container_width=True):
+            st.session_state.bulk_undo = {x['key']: st.session_state.get(x['key'], x['mark']) for x in filtered}
+            for x in filtered:
+                st.session_state[x['key']] = 'A'
+            st.rerun()
+    with b3:
+        if st.button('Undo bulk change', key='bulk_undo_btn', disabled=st.session_state.bulk_undo is None, use_container_width=True):
+            for k_u, v_u in st.session_state.bulk_undo.items():
+                st.session_state[k_u] = v_u
+            st.session_state.bulk_undo = None
+            st.rerun()
+    with b4:
+        if st.button('Save progress', key='save_sess_btn', use_container_width=True):
+            fn = reports.save_session(book_bytes, safe_book_name, st.session_state.get('reviewer_inp', ''), final_items)
+            st.success(f'Saved session: {fn}')
+
     abs_rows = [x for x in filtered if x['final'] == 'A']
     pres_rows = [x for x in filtered if x['final'] == 'P']
 
-    def _render_cards(rows_list, prefix):
+    def _render_list(rows_list, prefix):
         if not rows_list:
             st.caption('No rows match this filter.')
             return
@@ -972,52 +1010,29 @@ if clean_rows:
             min_value=1, max_value=total_pgs, value=1, step=1, key=f'pg_{prefix}',
         ) if total_pgs > 1 else 1
         for it in rows_list[(card_pg - 1) * per_pg:card_pg * per_pg]:
-            rec = it['rec']
-            t_cls = 't-bad' if it['final'] == 'A' else 't-ok'
-            t_lbl = 'Absent' if it['final'] == 'A' else 'Present'
-            with st.container(border=True):
-                st.markdown(
-                    f'<span class="tag {t_cls}">{t_lbl}</span>'
-                    f'<span class="tag t-neutral">{html.escape(rec["tab"])}</span>'
-                    f'<span class="roll-num">{html.escape(rec["roll"])}</span> · {html.escape(rec["name"])} '
-                    f'<span class="tag t-neutral">{html.escape(it["why"])} · {html.escape(it["file"])}</span>',
-                    unsafe_allow_html=True,
-                )
-                st.image(it['crop'], use_container_width=True)
-                st.radio(
-                    f'Mark for {rec["roll"]} ({rec["name"]})',
-                    ['P', 'A'],
-                    index=0 if it['final'] == 'P' else 1,
-                    horizontal=True,
-                    key=it['key'],
-                )
+            _render_compact_row(it, is_flagged=False)
 
     with st.expander(f'Absent ({len(abs_rows)} rows)', expanded=True):
-        _render_cards(abs_rows, 'abs')
+        _render_list(abs_rows, 'abs')
 
     with st.expander(f'Present ({len(pres_rows)} rows)', expanded=False):
-        _render_cards(pres_rows, 'pres')
+        _render_list(pres_rows, 'pres')
 
     with st.expander(f'All matched rows table ({len(filtered)} rows)', expanded=False):
-        table_rows = [
-            {
-                'Batch': x['rec']['tab'],
-                'Sl No': x['rec']['sl'],
-                'Roll No.': x['rec']['roll'],
-                'Student Name': x['rec']['name'],
-                'Mark': x['final'] or 'CHECK',
-                'Reason': x['why'],
-                'Source': x['file'],
-            }
-            for x in filtered
-        ]
-        st.dataframe(table_rows, use_container_width=True, hide_index=True, height=min(420, 42 + 35 * max(1, len(table_rows))))
+        st.dataframe(
+            [
+                {'Batch': x['rec']['tab'], 'Sl No': x['rec']['sl'], 'Roll No.': x['rec']['roll'],
+                 'Student Name': x['rec']['name'], 'Mark': x['final'] or 'CHECK', 'Reason': x['why'], 'Source': x['file']}
+                for x in filtered
+            ],
+            use_container_width=True, hide_index=True, height=min(420, 42 + 35 * max(1, len(filtered))),
+        )
 
 # ── Step 4: Summary & Download ────────────────────────────────────────────────
 st.markdown('<div class="sec-h">Step 4 of 4 — Summary and download</div>', unsafe_allow_html=True)
 with st.container(border=True):
     render_kpis(tot_p, tot_a, pending_total, len(final_items))
-    reviewer = st.text_input('Your name (saved in the audit log)', max_chars=security.MAX_REVIEWER_LEN, placeholder='Example: Prof. Sharma')
+    reviewer = st.text_input('Your name (saved in the audit log)', max_chars=security.MAX_REVIEWER_LEN, placeholder='Example: Prof. Sharma', key='reviewer_inp')
     clean_reviewer = security.sanitize_text(reviewer)
     sig_state = str(sorted((x['rec']['uid'], x['final']) for x in final_items))
     ok = st.checkbox('I compared the roll numbers and results with the paper', key=f'ok_{sig_state}')
@@ -1037,14 +1052,7 @@ with st.container(border=True):
             st.button('Download attendance sheet', disabled=True, type='primary', use_container_width=True, key='dl_locked')
         else:
             filled_bytes = tick.export_master(io.BytesIO(book_bytes), final_items)
-            if st.download_button(
-                'Download attendance sheet',
-                filled_bytes,
-                'attendance_filled.xlsx',
-                type='primary',
-                use_container_width=True,
-                key='dl_ready',
-            ):
+            if st.download_button('Download attendance sheet', filled_bytes, 'attendance_filled.xlsx', type='primary', use_container_width=True, key='dl_ready'):
                 jp, _ = tick.save_audit_log(clean_reviewer, safe_book_name, tab_summaries, overrides, target='xlsx')
                 st.success(f'Saved audit log: {os.path.basename(jp)}')
     with r_col:
@@ -1053,7 +1061,27 @@ with st.container(border=True):
         else:
             st.markdown(f'<p style="padding-top:0.55rem;color:var(--ok);font-weight:500;">Ready: {tot_p} present, {tot_a} absent, {len(overrides)} changed by you.</p>', unsafe_allow_html=True)
 
-# Optional Google Sheets update (remains locked until all checks pass)
+    # Item #2: One-click Absentee CSV & printable Summary PDF
+    if not locked:
+        d1, d2, d3 = st.columns([1.2, 1.2, 2])
+        with d1:
+            st.download_button(
+                'Download absentee CSV',
+                reports.build_absentee_csv(final_items, tab_summaries),
+                'absentees_summary.csv',
+                use_container_width=True,
+                key='dl_csv',
+            )
+        with d2:
+            st.download_button(
+                'Download summary PDF',
+                reports.build_summary_pdf(safe_book_name, clean_reviewer, tab_summaries, final_items),
+                'attendance_summary.pdf',
+                use_container_width=True,
+                key='dl_pdf',
+            )
+
+# Item #11: Google Sheets sync with mandatory Dry-Run Preview
 if not locked:
     tab_results = {}
     for t in tab_summaries:
@@ -1063,7 +1091,7 @@ if not locked:
 
     with st.expander('Optional: update a Google Sheet directly', expanded=False):
         st.caption('Use a native Google Sheet (if it has a green .XLSX badge, choose File > Save as Google Sheets first). Test on a copy before updating the live sheet.')
-        sheet_url = st.text_input('Google Sheet URL or ID', placeholder='https://docs.google.com/spreadsheets/d/...')
+        sheet_url = st.text_input('Google Sheet URL or ID', placeholder='https://docs.google.com/spreadsheets/d/')
         default_key = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'service_account.json')
         has_local_key = os.path.exists(default_key)
         key_upload = None
@@ -1071,23 +1099,55 @@ if not locked:
             st.caption('Using local service_account.json.')
         else:
             key_upload = st.file_uploader('service_account.json (kept in memory only, never saved)', type='json', key='sa_key')
-        if st.button('Update Google Sheet', disabled=not (sheet_url.strip() and (has_local_key or key_upload))):
-            try:
-                sheet_id = security.validate_sheet_id(sheet_url)
-                if has_local_key:
-                    with open(default_key, 'rb') as kf:
-                        creds = security.validate_service_account(kf.read())
-                else:
-                    creds = security.validate_service_account(key_upload.getvalue())
-                report = tick.sync_google_sheet(sheet_id, creds, tab_results)
-                jp, _ = tick.save_audit_log(clean_reviewer, safe_book_name, tab_summaries, overrides, target='google_sheet')
-                for t, rep in report.items():
-                    if 'error' in rep:
-                        st.error(f'{t}: {rep["error"]}')
+
+        can_connect = bool(sheet_url.strip() and (has_local_key or key_upload))
+        pc1, pc2 = st.columns([1.2, 1.4])
+        with pc1:
+            if st.button('Preview changes (dry run)', disabled=not can_connect, use_container_width=True):
+                try:
+                    if has_local_key:
+                        with open(default_key, 'rb') as kf:
+                            creds = security.validate_service_account(kf.read())
                     else:
-                        st.success(f'{t} updated {rep["updated"]} row(s) in "{rep["sheet_tab"]}" ({rep["missing"]} missing).')
-                st.caption(f'Saved audit log: {os.path.basename(jp)}')
-            except ValueError as e:
-                st.error(f'Check your input: {e}')
-            except Exception as e:
-                st.error(f'Google Sheets update failed ({type(e).__name__}): {e}')
+                        creds = security.validate_service_account(key_upload.getvalue())
+                    st.session_state.gs_preview = (sheet_url.strip(), reports.dry_run_google_sheet(sheet_url, creds, tab_results))
+                except Exception as e:
+                    st.session_state.gs_preview = None
+                    st.error(f'Preview failed ({type(e).__name__}): {e}')
+
+        if st.session_state.gs_preview and st.session_state.gs_preview[0] == sheet_url.strip():
+            prev_data = st.session_state.gs_preview[1]
+            rows_p = []
+            for t, rep in prev_data.items():
+                if 'error' in rep:
+                    st.error(f'{t}: {rep["error"]}')
+                else:
+                    rows_p.append({
+                        'Batch': t, 'Sheet tab': rep['sheet_tab'], 'Column': rep['col'],
+                        'Write P': rep['P'], 'Write A': rep['A'],
+                        'Overwrites': rep['overwrites'], 'Unchanged': rep['unchanged'], 'Missing': rep['missing'],
+                    })
+            if rows_p:
+                st.dataframe(rows_p, use_container_width=True, hide_index=True)
+
+        with pc2:
+            preview_ok = bool(st.session_state.gs_preview and st.session_state.gs_preview[0] == sheet_url.strip())
+            if st.button('Confirm and update Google Sheet', disabled=not (can_connect and preview_ok), type='primary', use_container_width=True):
+                try:
+                    sheet_id = security.validate_sheet_id(sheet_url)
+                    if has_local_key:
+                        with open(default_key, 'rb') as kf:
+                            creds = security.validate_service_account(kf.read())
+                    else:
+                        creds = security.validate_service_account(key_upload.getvalue())
+                    report = tick.sync_google_sheet(sheet_id, creds, tab_results)
+                    jp, _ = tick.save_audit_log(clean_reviewer, safe_book_name, tab_summaries, overrides, target='google_sheet')
+                    for t, rep in report.items():
+                        if 'error' in rep:
+                            st.error(f'{t}: {rep["error"]}')
+                        else:
+                            st.success(f'{t} updated {rep["updated"]} row(s) in "{rep["sheet_tab"]}" ({rep["missing"]} missing).')
+                    st.session_state.gs_preview = None
+                    st.caption(f'Saved audit log: {os.path.basename(jp)}')
+                except Exception as e:
+                    st.error(f'Google Sheets update failed ({type(e).__name__}): {e}')
