@@ -30,5 +30,12 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Privacy
-- Do **not** commit `service_account.json`, `runs/`, `.xlsx` rosters, or student photos. They are excluded by `.gitignore`.
+## Security & Privacy
+- **100% local processing** — photos and PDFs never leave your computer unless you explicitly use Google Sheets sync.
+- **Upload hardening** (`security.py`): file size limits (20 MB per scan, 50 MB workbook), magic-byte verification, zip-bomb & path-traversal checks on `.xlsx`, PDF page cap (40 pages), and decompression-bomb guard on images.
+- **Safe exports & logs**: CSV formula-injection neutralization, owner-only permissions (`0700`/`0600`) on `runs/`, strict Google Sheet ID & `service_account.json` schema validation, XSRF protection, and disabled telemetry (`.streamlit/config.toml`).
+- **Optional coordinator password**: set `ATTENDANCE_PASSWORD` before running to enable a login gate with constant-time comparison and 5-attempt lockout:
+  ```bash
+  ATTENDANCE_PASSWORD="your-strong-password" ./run.sh
+  ```
+- Do **not** commit `service_account.json`, `.streamlit/secrets.toml`, `.env`, `runs/`, `.xlsx` rosters, or student photos. They are excluded by `.gitignore`.

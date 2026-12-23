@@ -6,6 +6,8 @@ __pycache__/
 
 # Secrets & student data — NEVER commit
 service_account.json
+.streamlit/secrets.toml
+.env
 *.xlsx
 *.xls
 *.jpg

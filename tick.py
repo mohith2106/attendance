@@ -1,5 +1,6 @@
 import io, json, csv, os, datetime, cv2, numpy as np, openpyxl
 from PIL import Image, ImageOps, ImageDraw, ImageFont, ImageSequence
+import security
 
 try:
     import pillow_heif
@@ -17,8 +18,8 @@ BOX, PX, AX, TOP, STEP, PER = 46, 1255, 1445, 315, 62, 30
 
 def load_images(data, filename=''):
     """Return list of (page_label, RGB numpy array) from PDFs, HEIC/HEIF, JPG, PNG, WebP, BMP, or TIFF."""
-    name = filename or 'upload'
-    is_pdf = name.lower().endswith('.pdf') or data[:5] == b'%PDF-'
+    name, kind = security.validate_scan_bytes(data, filename or 'upload')
+    is_pdf = kind == 'pdf'
     if is_pdf:
         try:
             import pypdfium2 as pdfium
@@ -33,6 +34,8 @@ def load_images(data, filename=''):
             n = len(doc)
             if n == 0:
                 raise ValueError('PDF has no pages')
+            if n > security.MAX_PDF_PAGES:
+                raise ValueError(f'PDF has {n} pages (safety limit is {security.MAX_PDF_PAGES})')
             for i in range(n):
                 pg = doc[i]
                 pw, ph = pg.get_size()
@@ -512,15 +515,18 @@ def valid_tabs(src):
     return ok
 
 def save_audit_log(reviewer, workbook_name, tab_summaries, overrides, target='local', base_dir=None):
-    """Save a timestamped JSON + append-only CSV audit log under <base_dir>/runs/."""
+    """Save a timestamped JSON + append-only CSV audit log under <base_dir>/runs/ with owner-only perms."""
     base = base_dir or os.path.dirname(os.path.abspath(__file__))
     runs_dir = os.path.join(base, 'runs')
-    os.makedirs(runs_dir, exist_ok=True)
+    os.makedirs(runs_dir, mode=0o700, exist_ok=True)
+    security.secure_chmod(runs_dir, is_dir=True)
+    safe_reviewer = security.sanitize_text(reviewer)
+    safe_wb = security.sanitize_filename(workbook_name, 'roster.xlsx')
     ts = datetime.datetime.now().isoformat(timespec='seconds')
     entry = {
         'timestamp': ts,
-        'reviewer': reviewer,
-        'workbook': workbook_name,
+        'reviewer': safe_reviewer,
+        'workbook': safe_wb,
         'target': target,
         'tabs': tab_summaries,
         'overrides': overrides,
@@ -529,6 +535,7 @@ def save_audit_log(reviewer, workbook_name, tab_summaries, overrides, target='lo
     json_path = os.path.join(runs_dir, f'audit_{stamp}.json')
     with open(json_path, 'w', encoding='utf-8') as f:
         json.dump(entry, f, indent=2)
+    security.secure_chmod(json_path)
     csv_path = os.path.join(runs_dir, 'audit_log.csv')
     exists = os.path.exists(csv_path)
     with open(csv_path, 'a', newline='', encoding='utf-8') as f:
@@ -537,13 +544,21 @@ def save_audit_log(reviewer, workbook_name, tab_summaries, overrides, target='lo
             wr.writerow(['timestamp', 'reviewer', 'workbook', 'target', 'tab', 'present', 'absent', 'override_count'])
         for tab, s in tab_summaries.items():
             ov_n = sum(1 for o in overrides if o.get('tab') == tab)
-            wr.writerow([ts, reviewer, workbook_name, target, tab, s['P'], s['A'], ov_n])
+            wr.writerow([
+                ts,
+                security.csv_safe(safe_reviewer),
+                security.csv_safe(safe_wb),
+                security.csv_safe(target),
+                security.csv_safe(tab),
+                s['P'],
+                s['A'],
+                ov_n,
+            ])
+    security.secure_chmod(csv_path)
     return json_path, csv_path
 
 def _sheet_id(url_or_id):
-    import re
-    m = re.search(r'/spreadsheets/d/([a-zA-Z0-9-_]+)', url_or_id.strip())
-    return m.group(1) if m else url_or_id.strip()
+    return security.validate_sheet_id(url_or_id)
 
 def sync_google_sheet(url_or_id, creds_info, tab_results):
     """Update Google Sheet tabs matched by name (stripped, case-insensitive) and rows matched by Roll No."""
