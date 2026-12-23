@@ -3,5 +3,7 @@ openpyxl
 opencv-python-headless
 numpy
 pillow
+pillow-heif
+pypdfium2
 gspread
 google-auth

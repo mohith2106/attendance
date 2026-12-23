@@ -48,8 +48,8 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
             st.caption(f'{len(order_sl)} students · {n_pages} {paper} page(s) of {tick.PER} (larger tick boxes, bold grid, corner ArUco markers)')
 
         scans = st.file_uploader(
-            f'Photos of ticked pages for {tab}',
-            type=['jpg', 'jpeg', 'png'],
+            f'Photos or PDFs of ticked pages for {tab} (JPG, PNG, PDF, HEIC, WebP, BMP, TIFF)',
+            type=tick.ACCEPTED_EXTS,
             accept_multiple_files=True,
             key=f'scans_{tab}',
         )
@@ -57,17 +57,26 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
             tab_summaries[tab] = {'P': 0, 'A': 0, 'CHECK': 0}
             continue
 
-        # 1. Read every uploaded photo first so flagged rows from ALL pages appear at the very top
-        all_rows = []       # list of dicts with photo, sl, r, key
-        page_previews = []  # (filename, labeled_image)
+        # 1. Expand every uploaded file (including multi-page PDFs & TIFFs) and read all pages first
+        all_rows = []       # list of dicts with file, sl, r, key
+        page_previews = []  # (label, labeled_image)
         used_sls = set()
         next_idx, pending, warnings = 0, 0, []
 
+        expanded = []
         for f in scans:
             try:
-                page, im, rs = tick.read(f.getvalue())
+                for p_idx, (p_label, arr) in enumerate(tick.load_images(f.getvalue(), f.name)):
+                    expanded.append((f'{f.file_id}_p{p_idx}', p_label, arr))
             except ValueError as e:
-                st.error(f'{f.name} — Not read: {e}. Retake the photo.')
+                st.error(f'{f.name} — Not read: {e}.')
+                pending += 1
+
+        for uid, label, arr in expanded:
+            try:
+                page, im, rs = tick.read_image(arr)
+            except ValueError as e:
+                st.error(f'{label} — Not read: {e}. Retake the photo or rescan.')
                 pending += 1
                 continue
 
@@ -76,11 +85,11 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
                     next_idx += 1
                 default_sl = order_sl[min(next_idx, len(order_sl) - 1)]
                 start_sl = st.selectbox(
-                    f'First student Sl No on {f.name} ({len(rs)} row(s) detected)',
+                    f'First student Sl No on {label} ({len(rs)} row(s) detected)',
                     order_sl,
                     index=order_sl.index(default_sl),
                     format_func=lambda s, st_map=students: f'{s} · {st_map[s][2]} · {st_map[s][3]}',
-                    key=f'start_{tab}_{f.file_id}',
+                    key=f'start_{tab}_{uid}',
                 )
                 s_idx = order_sl.index(start_sl)
                 sls = order_sl[s_idx:s_idx + len(rs)]
@@ -90,17 +99,17 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
                 rs = rs[:len(sls)]
 
             if not sls or any(s in used_sls for s in sls):
-                st.error(f'{f.name} — Not read: wrong tab, or some students on this page were already uploaded.')
+                st.error(f'{label} — Not read: wrong tab, or some students on this page were already uploaded.')
                 pending += 1
                 continue
 
             if len(rs) != len(sls):
-                warnings.append(f'{f.name}: detected {len(rs)} rows for {len(sls)} remaining students — please verify every row.')
+                warnings.append(f'{label}: detected {len(rs)} rows for {len(sls)} remaining students — please verify every row.')
             rs = rs[:len(sls)]
             used_sls.update(sls)
-            page_previews.append((f.name, tick.label(im, rs, [students[s][2] for s in sls])))
+            page_previews.append((label, tick.label(im, rs, [students[s][2] for s in sls])))
             for sl, r in zip(sls, rs):
-                all_rows.append({'file': f.name, 'sl': sl, 'r': r, 'key': f'{tab}_{f.file_id}_{sl}'})
+                all_rows.append({'file': label, 'sl': sl, 'r': r, 'key': f'{tab}_{uid}_{sl}'})
 
         for msg in warnings:
             st.warning(msg)

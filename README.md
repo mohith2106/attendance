@@ -5,6 +5,7 @@ Local Streamlit app that reads ticked attendance sheets (`Present (P)` / `Absent
 All image processing runs **100% locally** — no paid AI API keys, no Tesseract, no `torch` / TrOCR downloads.
 
 ## Features
+- **Accepts PDFs & any phone image format**: Multi-page `.pdf` scans, iPhone `.heic`/`.heif`, `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, and single/multi-page `.tif`/`.tiff`.
 - **Works with any hard-copy sheet**: A4, A5, A3, Letter, Legal, zoomed-out or tightly cropped photos, WhatsApp-compressed copies, any rotation (`0°`/`90°`/`180°`/`270°`), 3–13 columns, shaded or plain white headers, and any row count.
 - **Printable sheets (optional)**: Generates crisp printable PDFs on `A4`, `Letter`, `Legal`, `A5`, or `A3` with large tick boxes, bold borders, and ArUco corner markers for automatic page detection.
 - **Multi-batch workflow**: Auto-detects roster tabs (skips `Venue` tabs), handles photo uploads per batch, and exports one combined `.xlsx` workbook.

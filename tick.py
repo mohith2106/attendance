@@ -1,5 +1,13 @@
 import io, json, csv, os, datetime, cv2, numpy as np, openpyxl
-from PIL import Image, ImageOps, ImageDraw, ImageFont
+from PIL import Image, ImageOps, ImageDraw, ImageFont, ImageSequence
+
+try:
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+except ImportError:
+    pass
+
+ACCEPTED_EXTS = ['jpg', 'jpeg', 'png', 'pdf', 'heic', 'heif', 'webp', 'bmp', 'tif', 'tiff']
 
 W, H = 1654, 2339  # A4 at 200 dpi
 MARKER = 130
@@ -7,8 +15,51 @@ CORNERS = [(55, 55), (W-55-MARKER, 55), (W-55-MARKER, H-55-MARKER), (55, H-55-MA
 D = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_1000)
 BOX, PX, AX, TOP, STEP, PER = 46, 1255, 1445, 315, 62, 30
 
+def load_images(data, filename=''):
+    """Return list of (page_label, RGB numpy array) from PDFs, HEIC/HEIF, JPG, PNG, WebP, BMP, or TIFF."""
+    name = filename or 'upload'
+    is_pdf = name.lower().endswith('.pdf') or data[:5] == b'%PDF-'
+    if is_pdf:
+        try:
+            import pypdfium2 as pdfium
+        except ImportError as e:
+            raise ValueError('PDF support requires pypdfium2 (pip install pypdfium2)') from e
+        try:
+            doc = pdfium.PdfDocument(data)
+        except Exception as e:
+            raise ValueError(f'could not open PDF: {e}') from e
+        pages = []
+        try:
+            n = len(doc)
+            if n == 0:
+                raise ValueError('PDF has no pages')
+            for i in range(n):
+                pg = doc[i]
+                pw, ph = pg.get_size()
+                scale = min(220.0 / 72.0, 3200.0 / max(1.0, max(pw, ph)))
+                arr = np.array(pg.render(scale=max(1.0, scale)).to_pil().convert('RGB'))
+                pages.append((f'{name} (p{i + 1})' if n > 1 else name, arr))
+        finally:
+            doc.close()
+        return pages
+    try:
+        im = Image.open(io.BytesIO(data))
+    except Exception as e:
+        raise ValueError(f'unsupported or unreadable file: {e}') from e
+    frames = []
+    try:
+        for i, fr in enumerate(ImageSequence.Iterator(im)):
+            frames.append(np.array(ImageOps.exif_transpose(fr).convert('RGB')))
+    except Exception as e:
+        raise ValueError(f'could not decode image: {e}') from e
+    if not frames:
+        raise ValueError('file contains no readable pages')
+    if len(frames) == 1:
+        return [(name, frames[0])]
+    return [(f'{name} (p{i + 1})', fr) for i, fr in enumerate(frames)]
+
 def load(data):
-    return np.array(ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert('RGB'))
+    return load_images(data)[0][1]
 
 PAPERS = {
     'A4': (1654, 2339),      # 210 x 297 mm @ 200 dpi
@@ -297,9 +348,9 @@ def _read_table(im):
         raise ValueError('no student rows found in table')
     return None, im, out
 
-def read(data):
-    """Returns (page index or None for plain tables, straightened image, one result per row)."""
-    im = load(data); g = cv2.cvtColor(im, cv2.COLOR_RGB2GRAY)
+def read_image(im):
+    """Read one RGB image array. Returns (page index or None for plain tables, straightened image, row results)."""
+    g = cv2.cvtColor(im, cv2.COLOR_RGB2GRAY)
     found, ids, _ = cv2.aruco.ArucoDetector(D).detectMarkers(g)
     ids = [] if ids is None else ids.ravel().tolist()
     if len(ids) != 4 or len({i//4 for i in ids}) != 1 or {i % 4 for i in ids} != {0, 1, 2, 3}:
@@ -328,6 +379,10 @@ def read(data):
         cy = int(pts[0][1])
         out.append(dict(mark=mark, why=why, p=pts[0], a=pts[1], size=BOX, crop=im[cy-30:cy+31, 60:AX+120]))
     return ids[0]//4, im, out
+
+def read(data):
+    """Returns (page index or None for plain tables, straightened image, one result per row)."""
+    return read_image(load(data))
 
 def label(im, rs, rolls):
     im = im.copy()
