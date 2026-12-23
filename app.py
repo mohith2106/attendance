@@ -606,7 +606,12 @@ st.markdown(
 if page_previews:
     st.markdown(f'<div class="sec-title">🎯 Detected sheet preview ({len(page_previews)} page(s))</div>', unsafe_allow_html=True)
     st.markdown('<div class="sec-note">Red circles show detected P / A boxes · Orange double circles highlight flagged rows.</div>', unsafe_allow_html=True)
-    if len(page_previews) <= 3:
+    show_all_pages = st.toggle(
+        'Show all labeled pages together',
+        value=len(page_previews) <= 10,
+        key='show_all_previews',
+    ) if len(page_previews) > 1 else True
+    if show_all_pages:
         for fname, lbl_im in page_previews:
             with st.container(border=True):
                 st.caption(fname)
@@ -662,13 +667,18 @@ if clean_rows:
     ]
     st.dataframe(table_rows, use_container_width=True, hide_index=True, height=min(420, 42 + 35 * max(1, len(table_rows))))
 
-    # Paginated visual card inspector so even 1,000+ students stay instant & editable
-    with st.expander(f'Inspect & override row images ({len(filtered)} matching row(s))', expanded=len(filtered) <= 15):
-        per_pg = 20
-        total_pgs = max(1, (len(filtered) + per_pg - 1) // per_pg)
-        card_pg = st.number_input('Card page', min_value=1, max_value=total_pgs, value=1, step=1, key='card_pg') if total_pgs > 1 else 1
-        slice_rows = filtered[(card_pg - 1) * per_pg:card_pg * per_pg]
-        for it in slice_rows:
+    # Always-visible paper row-crop viewer with instant Absent / Present / All tabs
+    def _render_row_cards(rows_list, section_key):
+        if not rows_list:
+            st.info('No matching rows in this view.')
+            return
+        per_pg = 30
+        total_pgs = max(1, (len(rows_list) + per_pg - 1) // per_pg)
+        card_pg = st.number_input(
+            f'Page (showing {per_pg} rows/page of {len(rows_list)})',
+            min_value=1, max_value=total_pgs, value=1, step=1, key=f'card_pg_{section_key}',
+        ) if total_pgs > 1 else 1
+        for it in rows_list[(card_pg - 1) * per_pg:card_pg * per_pg]:
             rec = it['rec']
             b_cls = 'b-a' if it['final'] == 'A' else 'b-p' if it['final'] == 'P' else 'b-flag'
             with st.container(border=True):
@@ -687,6 +697,18 @@ if clean_rows:
                     format_func=lambda v: v or 'CHECK',
                     key=it['key'],
                 )
+
+    with st.expander(f'Paper row view — inspect & override ({len(filtered)} matching row(s))', expanded=True):
+        abs_only = [x for x in filtered if x['final'] == 'A']
+        pres_only = [x for x in filtered if x['final'] == 'P']
+        view_opts = [f'Absent ({len(abs_only)})', f'Present ({len(pres_only)})', f'All ({len(filtered)})']
+        chosen_view = st.radio('Show paper rows', view_opts, index=2, horizontal=True, key='paper_view_radio')
+        if chosen_view.startswith('Absent'):
+            _render_row_cards(abs_only, 'abs')
+        elif chosen_view.startswith('Present'):
+            _render_row_cards(pres_only, 'pres')
+        else:
+            _render_row_cards(filtered, 'all')
 
 # ── Step 4: Export & Google Sheets Sync ────────────────────────────────────────
 st.divider()
