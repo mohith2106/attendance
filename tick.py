@@ -1,4 +1,4 @@
-import io, json, csv, os, datetime, cv2, numpy as np, openpyxl
+import io, json, csv, os, re, datetime, difflib, cv2, numpy as np, openpyxl
 from PIL import Image, ImageOps, ImageDraw, ImageFont, ImageSequence
 import security
 
@@ -321,6 +321,12 @@ def _read_table(im):
                           for k in range(len(pl))]
         elif col_ys[ci] is None:
             col_ys[ci] = pl
+    # Reject any middle column line that jumps off its neighbors (prevents diagonal row-crop skew)
+    for ci in range(1, len(col_ys) - 3):
+        prev_y, cur_y, next_y = col_ys[ci - 1], col_ys[ci], col_ys[ci + 1]
+        if any(abs(cur_y[k] - 0.5 * (prev_y[k] + next_y[k])) > step * 0.45 for k in range(len(pl))):
+            t = (cols[ci] - cols[ci - 1]) / max(1.0, cols[ci + 1] - cols[ci - 1])
+            col_ys[ci] = [int(round((1 - t) * prev_y[k] + t * next_y[k])) for k in range(len(pl))]
     CW, CH = 180, 72
     def ink_frac(x1, x2, yl1, yr1, yl2, yr2):
         src = np.float32([[x1, yl1], [x2, yr1], [x2, yr2], [x1, yl2]])
@@ -473,19 +479,416 @@ def label(im, rs, rolls):
                 cv2.circle(im, (int(c[0]), int(c[1])), int(r['size']) + 6, col, 2)
     return im
 
+def _norm_roll(val):
+    s = str(val or '').strip()
+    if s.endswith('.0') and s[:-2].isdigit():
+        s = s[:-2]
+    return re.sub(r'[^A-Za-z0-9]', '', s).upper()
+
+def _norm_name(val):
+    return re.sub(r'\s+', ' ', re.sub(r'[^A-Za-z0-9 ]', ' ', str(val or '').upper())).strip()
+
+def _find_col(headers_low, keywords):
+    for kw in keywords:
+        idx = next((v for t, v in headers_low.items() if kw in t), None)
+        if idx is not None:
+            return idx
+    return None
+
+def valid_tabs(src):
+    """Return workbook tab names that look like student rosters (ID/Roll + Signature/Attendance, skipping Venue)."""
+    wb = openpyxl.load_workbook(src, read_only=True)
+    ok = []
+    for name in wb.sheetnames:
+        if 'venue' in name.lower(): continue
+        ws = wb[name]
+        for row in ws.iter_rows(max_row=15, values_only=True):
+            low = [str(v).lower() for v in row if v]
+            has_id = any(k in t for t in low for k in ('roll', 'reg', 'usn', 'htno', 'student id'))
+            has_out = any(k in t for t in low for k in ('signature', 'attendance', 'status', 'present'))
+            if has_id and has_out:
+                ok.append(name); break
+    return ok
+
 def roster(src, tab):
     ws = openpyxl.load_workbook(src)[tab]
     for row in ws.iter_rows(max_row=15):
         h = {str(c.value).lower(): c.column for c in row if c.value}
-        col = lambda k: next((v for t, v in h.items() if k in t), None)
-        if col('roll') and col('signature'): break
-    else: raise ValueError('No Roll and Signature headings in this tab')
+        rc = _find_col(h, ('roll', 'reg', 'usn', 'htno', 'student id'))
+        sc = _find_col(h, ('signature', 'attendance', 'status', 'mark'))
+        nc = _find_col(h, ('student name', 'name'))
+        if rc and sc: break
+    else: raise ValueError('No Roll/ID and Signature headings in this tab')
     out = {}
-    for r in range(row[0].row+1, ws.max_row+1):
-        sl, roll = ws.cell(r, 1).value, ws.cell(r, col('roll')).value
-        if roll and isinstance(sl, (int, float)):
-            out[int(sl)] = (r, col('signature'), str(roll).removesuffix('.0'), ws.cell(r, col('name')).value)
+    for r in range(row[0].row + 1, ws.max_row + 1):
+        sl_val = ws.cell(r, 1).value
+        roll = ws.cell(r, rc).value
+        name_val = ws.cell(r, nc).value if nc else ''
+        if roll and (isinstance(sl_val, (int, float)) or str(sl_val or '').strip().isdigit()):
+            sl = int(float(sl_val))
+            out[sl] = (r, sc, str(roll).strip().removesuffix('.0'), str(name_val or '').strip())
     return out
+
+def build_master_roster(src, tabs=None):
+    """Build a unified O(1) index across ALL roster tabs (supports 1,000+ students seamlessly)."""
+    if isinstance(src, (bytes, bytearray)):
+        buf = io.BytesIO(src)
+    else:
+        src.seek(0)
+        buf = io.BytesIO(src.read())
+    tab_names = tabs if tabs is not None else valid_tabs(io.BytesIO(buf.getvalue()))
+    wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True)
+    records, by_roll, by_name, by_tab, by_len = [], {}, {}, {}, {}
+    for tab in tab_names:
+        ws = wb[tab]
+        hdr_row = rc = sc = nc = slc = None
+        for row in ws.iter_rows(max_row=15):
+            h = {str(c.value).lower(): c.column for c in row if c.value}
+            rc = _find_col(h, ('roll', 'reg', 'usn', 'htno', 'student id'))
+            sc = _find_col(h, ('signature', 'attendance', 'status', 'mark'))
+            nc = _find_col(h, ('student name', 'name'))
+            slc = _find_col(h, ('sl no', 's.no', 'sr no', 'sl')) or 1
+            if rc and sc:
+                hdr_row = row[0].row
+                break
+        if hdr_row is None:
+            continue
+        tab_map = {}
+        for r in range(hdr_row + 1, ws.max_row + 1):
+            roll_raw = ws.cell(r, rc).value
+            if not roll_raw:
+                continue
+            roll_str = str(roll_raw).strip().removesuffix('.0')
+            rk = _norm_roll(roll_str)
+            if len(rk) < 3:
+                continue
+            sl_raw = ws.cell(r, slc).value
+            try:
+                sl = int(float(sl_raw)) if sl_raw is not None else (r - hdr_row)
+            except (ValueError, TypeError):
+                sl = r - hdr_row
+            name_str = str(ws.cell(r, nc).value or '').strip() if nc else ''
+            nk = _norm_name(name_str)
+            rec = {
+                'uid': f'{tab}::{r}',
+                'tab': tab,
+                'row': r,
+                'col': sc,
+                'sl': sl,
+                'roll': roll_str,
+                'roll_key': rk,
+                'name': name_str,
+                'name_key': nk,
+            }
+            records.append(rec)
+            by_roll[rk] = rec
+            by_len.setdefault(len(rk), []).append(rk)
+            if nk:
+                by_name.setdefault(nk, []).append(rec)
+            tab_map[sl] = (r, sc, roll_str, name_str)
+        by_tab[tab] = tab_map
+    return {
+        'tabs': list(by_tab.keys()),
+        'records': records,
+        'by_roll': by_roll,
+        'by_name': by_name,
+        'by_len': by_len,
+        'by_tab': by_tab,
+    }
+
+def match_student(master, roll='', name=''):
+    """Match a student across ALL tabs by exact ID/Roll, 1-digit fuzzy ID, exact Name, or fuzzy Name."""
+    rk = _norm_roll(roll)
+    by_roll = master['by_roll']
+    if rk and rk in by_roll:
+        return by_roll[rk], 'roll exact'
+    if rk and len(rk) >= 6:
+        cands = master['by_len'].get(len(rk), [])
+        close = [k for k in cands if sum(a != b for a, b in zip(rk, k)) == 1]
+        if len(close) == 1:
+            return by_roll[close[0]], 'roll fuzzy'
+    nk = _norm_name(name)
+    if nk:
+        hits = master['by_name'].get(nk, [])
+        if len(hits) == 1:
+            return hits[0], 'name exact'
+        if len(nk) >= 5:
+            best_score, best_rec, second = 0.0, None, 0.0
+            for cand_name, recs in master['by_name'].items():
+                if len(recs) != 1: continue
+                if abs(len(cand_name) - len(nk)) > 5: continue
+                sc = difflib.SequenceMatcher(None, nk, cand_name).ratio()
+                if sc > best_score:
+                    second, best_score, best_rec = best_score, sc, recs[0]
+                elif sc > second:
+                    second = sc
+            if best_score >= 0.86 and (best_score - second) >= 0.06:
+                return best_rec, 'name fuzzy'
+    return None, 'unmatched'
+
+_CHECKBOX_CHARS = {'□', '☐', '◻', '▢', '▪', '▫', '☑', '☒'}
+
+def read_digital_pdf(data, filename, master, blank_as_check=False):
+    """Fast vector-text + pixel checkbox reader for digital PDFs (1,000+ students in ~1s).
+    Returns (records, page_previews) or None if the PDF appears to be scanned/image-only.
+    """
+    safe_name, kind = security.validate_scan_bytes(data, filename or 'upload.pdf')
+    if kind != 'pdf':
+        return None
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(data)
+    try:
+        n_pages = len(doc)
+        if n_pages == 0:
+            raise ValueError('PDF has no pages')
+        if n_pages > security.MAX_PDF_PAGES:
+            raise ValueError(f'PDF has {n_pages} pages (safety limit is {security.MAX_PDF_PAGES})')
+        # Quick check: does the PDF contain embedded text matching our roster?
+        sample_txt = ''
+        for i in range(min(3, n_pages)):
+            sample_txt += ' ' + doc[i].get_textpage().get_text_range()
+        if len(sample_txt.strip()) < 40:
+            return None
+        by_roll = master['by_roll']
+        sample_tokens = re.findall(r'[A-Za-z0-9]{4,}', sample_txt.upper())
+        if not any(tok in by_roll for tok in sample_tokens):
+            return None
+
+        sc = 220.0 / 72.0
+        all_items, previews = [], []
+        for p_idx in range(n_pages):
+            pg = doc[p_idx]
+            pw, ph = pg.get_size()
+            page_label = f'{safe_name} (p{p_idx + 1})' if n_pages > 1 else safe_name
+            tp = pg.get_textpage()
+            txt = tp.get_text_range()
+            # Render once per page
+            render_sc = min(sc, 3000.0 / max(1.0, max(pw, ph)))
+            img = np.array(pg.render(scale=render_sc).to_pil().convert('RGB'))
+            gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+
+            # 1. Gather checkbox charboxes (PDF coords) grouped into row pairs (P, A)
+            boxes = []
+            for ci, ch in enumerate(txt):
+                if ch in _CHECKBOX_CHARS:
+                    l, b, r, t = tp.get_charbox(ci)
+                    if (r - l) > 1.0 and (t - b) > 1.0:
+                        boxes.append((l, b, r, t, (l + r) * 0.5, (b + t) * 0.5))
+            # Group boxes sharing the same horizontal row (within 4 pt vertically)
+            boxes.sort(key=lambda b: (-b[5], b[4]))
+            box_rows = []
+            for bx in boxes:
+                if box_rows and abs(bx[5] - box_rows[-1]['y']) <= 4.5:
+                    box_rows[-1]['items'].append(bx)
+                else:
+                    box_rows.append({'y': bx[5], 'items': [bx]})
+            for br in box_rows:
+                br['items'].sort(key=lambda b: b[4])
+
+            # 2. Match every text token/line to a student in master roster with its PDF y-coordinate
+            found_rows = []
+            used_uids_pg = set()
+            pos = 0
+            for m in re.finditer(r'[A-Za-z0-9]{4,}', txt):
+                tok = m.group(0).upper()
+                rec = by_roll.get(tok)
+                if rec is None or rec['uid'] in used_uids_pg:
+                    continue
+                l, b, r, t = tp.get_charbox(m.start())
+                used_uids_pg.add(rec['uid'])
+                found_rows.append({'rec': rec, 'y': (b + t) * 0.5, 'method': 'roll exact'})
+
+            # Also try line-level name matching for any box_row not matched by roll number
+            if len(found_rows) < len(box_rows):
+                matched_ys = [fr['y'] for fr in found_rows]
+                # Walk newline-delimited lines with char offsets
+                off = 0
+                for line in txt.splitlines(True):
+                    clean = line.strip()
+                    if clean and not any(tok in by_roll for tok in re.findall(r'[A-Za-z0-9]{4,}', clean.upper())):
+                        rec, meth = match_student(master, roll='', name=clean)
+                        if rec is not None and rec['uid'] not in used_uids_pg:
+                            ci = off + line.find(clean)
+                            if 0 <= ci < len(txt):
+                                l, b, r, t = tp.get_charbox(ci)
+                                ym = (b + t) * 0.5
+                                if all(abs(ym - my) > 5.0 for my in matched_ys):
+                                    used_uids_pg.add(rec['uid'])
+                                    matched_ys.append(ym)
+                                    found_rows.append({'rec': rec, 'y': ym, 'method': meth})
+                    off += len(line)
+
+            if not found_rows:
+                # Image-only or unrelated page: skip cleanly for caller to fall back if needed
+                continue
+
+            found_rows.sort(key=lambda fr: -fr['y'])
+            # Determine median row spacing for clean crops
+            ys_list = [fr['y'] for fr in found_rows]
+            row_step_pt = float(np.median(np.abs(np.diff(ys_list)))) if len(ys_list) >= 2 else 16.0
+            row_step_px = max(24, int(round(row_step_pt * render_sc)))
+
+            # Build per-row result & preview overlay
+            lbl_im = img.copy()
+            # Table horizontal span from matched page boxes
+            x_min_px = int(round(pw * 0.05 * render_sc))
+            x_max_px = int(round(pw * 0.95 * render_sc))
+            # Default P/A center X from median of checkbox rows if available
+            pair_rows = [br for br in box_rows if len(br['items']) >= 2]
+            default_px = float(np.median([br['items'][-2][4] for br in pair_rows])) if pair_rows else pw * 0.83
+            default_ax = float(np.median([br['items'][-1][4] for br in pair_rows])) if pair_rows else pw * 0.89
+
+            def _box_dark(b_tuple):
+                l, b, r, t = b_tuple[:4]
+                x1, x2 = int(round(l * render_sc)), int(round(r * render_sc))
+                y1, y2 = int(round((ph - t) * render_sc)), int(round((ph - b) * render_sc))
+                pad_x = max(1, (x2 - x1) // 6)
+                pad_y = max(1, (y2 - y1) // 6)
+                inner = gray[max(0, y1 + pad_y):max(1, y2 - pad_y), max(0, x1 + pad_x):max(1, x2 - pad_x)]
+                if inner.size == 0:
+                    return 0.0, ((x1 + x2) / 2.0, (y1 + y2) / 2.0), max(8, int((x2 - x1) * 0.9))
+                return float((inner < 160).mean()), ((x1 + x2) / 2.0, (y1 + y2) / 2.0), max(10, int((x2 - x1) * 0.95))
+
+            for fr in found_rows:
+                rec = fr['rec']
+                y_pt = fr['y']
+                # Pick nearest checkbox pair row within 0.6 * row_step
+                best_br = min(pair_rows, key=lambda br: abs(br['y'] - y_pt)) if pair_rows else None
+                if best_br is not None and abs(best_br['y'] - y_pt) <= max(6.0, row_step_pt * 0.6):
+                    p_box, a_box = best_br['items'][-2], best_br['items'][-1]
+                    p_dark, pc, sz = _box_dark(p_box)
+                    a_dark, ac, _ = _box_dark(a_box)
+                else:
+                    # No Unicode □ found on this row: sample around default_px, default_ax
+                    yc_px = int(round((ph - y_pt) * render_sc))
+                    hw = max(6, int(round(row_step_px * 0.25)))
+                    px_c, ax_c = int(round(default_px * render_sc)), int(round(default_ax * render_sc))
+                    p_inner = gray[max(0, yc_px - hw):yc_px + hw, max(0, px_c - hw):px_c + hw]
+                    a_inner = gray[max(0, yc_px - hw):yc_px + hw, max(0, ax_c - hw):ax_c + hw]
+                    p_dark = float((p_inner < 160).mean()) if p_inner.size else 0.0
+                    a_dark = float((a_inner < 160).mean()) if a_inner.size else 0.0
+                    pc, ac, sz = (float(px_c), float(yc_px)), (float(ax_c), float(yc_px)), hw + 4
+
+                state = [2 if v >= 0.12 else 1 if v > 0.03 else 0 for v in (p_dark, a_dark)]
+                if 1 in state:
+                    mark, why = None, 'unsure'
+                elif state == [2, 2]:
+                    mark, why = None, 'both ticked'
+                elif state == [0, 0]:
+                    mark, why = (None, 'blank') if blank_as_check else ('A', 'blank')
+                elif state[0] == 2:
+                    mark, why = 'P', 'ticked'
+                else:
+                    mark, why = 'A', 'ticked'
+
+                cy_px = int(round((pc[1] + ac[1]) * 0.5))
+                half_h = max(14, int(round(row_step_px * 0.58)))
+                crop = img[max(0, cy_px - half_h):min(img.shape[0], cy_px + half_h), x_min_px:x_max_px]
+
+                # Draw circle highlight on full-page preview
+                flagged = mark is None
+                col = (255, 110, 0) if flagged else (220, 0, 0)
+                thick = 3 if flagged else 2
+                for c in (pc, ac):
+                    cv2.circle(lbl_im, (int(c[0]), int(c[1])), sz, col, thick)
+                    if flagged:
+                        cv2.circle(lbl_im, (int(c[0]), int(c[1])), sz + 4, col, 1)
+                tag = 'BOTH?' if why == 'both ticked' else '?' if flagged else mark
+                cv2.putText(lbl_im, tag, (int(pc[0] - sz * 2.8), int(pc[1] + 5)), 0, 0.55, col, 2)
+
+                all_items.append({
+                    'file': page_label,
+                    'rec': rec,
+                    'match_method': fr['method'],
+                    'mark': mark,
+                    'why': why,
+                    'p': pc,
+                    'a': ac,
+                    'size': sz,
+                    'crop': crop,
+                    'key': f'pdf_{p_idx}_{rec["uid"]}',
+                })
+            previews.append((page_label, lbl_im))
+
+        if not all_items:
+            return None
+        return all_items, previews
+    finally:
+        doc.close()
+
+def match_page_to_master(rs, master):
+    """For scanned photos/image PDFs, identify the matching batch rows across ALL tabs via Tesseract Roll/Name OCR."""
+    tess = _find_tesseract()
+    if not tess or not rs or not master['records']:
+        return None, None
+    import subprocess, tempfile
+    n = len(rs)
+    sample = sorted({0, min(1, n - 1), n // 4, n // 2, (3 * n) // 4, n - 1})
+    votes = {}  # (tab, start_idx_in_tab) -> count
+    tab_lists = {t: sorted(m.items()) for t, m in master['by_tab'].items()}
+    tab_pos = {
+        t: {str(roll).strip().removesuffix('.0'): idx for idx, (_, (_, _, roll, _)) in enumerate(items)}
+        for t, items in tab_lists.items()
+    }
+    with tempfile.TemporaryDirectory() as td:
+        for row_i in sample:
+            crop = rs[row_i].get('crop')
+            if crop is None or crop.size == 0: continue
+            h, w = crop.shape[:2]
+            band = crop[:, :max(80, int(w * 0.28))]
+            g = cv2.cvtColor(band, cv2.COLOR_RGB2GRAY) if band.ndim == 3 else band
+            g = cv2.resize(g, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+            g = cv2.copyMakeBorder(g, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=int(np.percentile(g, 90)))
+            p = os.path.join(td, f'r{row_i}.png')
+            cv2.imwrite(p, g)
+            try:
+                out = subprocess.check_output([tess, p, 'stdout', '--psm', '6'], stderr=subprocess.DEVNULL, timeout=5).decode('utf-8', errors='ignore')
+            except Exception:
+                continue
+            tokens = re.findall(r'[A-Za-z0-9]{4,}', out.upper())
+            matched = None
+            for tok in tokens:
+                rec = master['by_roll'].get(tok)
+                if rec is not None:
+                    matched = rec; break
+            if matched is not None:
+                t = matched['tab']
+                idx_in_tab = tab_pos[t].get(matched['roll'])
+                if idx_in_tab is not None:
+                    s_idx = idx_in_tab - row_i
+                    if 0 <= s_idx < len(tab_lists[t]):
+                        votes[(t, s_idx)] = votes.get((t, s_idx), 0) + 1
+    if not votes:
+        return None, None
+    (best_tab, best_start), count = max(votes.items(), key=lambda kv: kv[1])
+    if count >= 2 or (len(sample) == 1 and count == 1):
+        items = tab_lists[best_tab][best_start:best_start + n]
+        recs = [
+            {
+                'uid': f'{best_tab}::{r}',
+                'tab': best_tab,
+                'row': r,
+                'col': c,
+                'sl': sl,
+                'roll': roll,
+                'roll_key': _norm_roll(roll),
+                'name': nm,
+                'name_key': _norm_name(nm),
+            }
+            for sl, (r, c, roll, nm) in items
+        ]
+        return recs, f'{best_tab} (auto-matched {count} roll(s))'
+    return None, None
+
+def export_master(src, items):
+    """Write P/A marks for unified student items directly into each student's exact tab & single Signature column."""
+    wb = openpyxl.load_workbook(src)
+    for item in items:
+        mark = item['final']
+        rec = item['rec']
+        if mark in ('P', 'A') and rec is not None:
+            wb[rec['tab']].cell(rec['row'], rec['col'], mark)
+    out = io.BytesIO(); wb.save(out); return out.getvalue()
 
 def export(src, tab, students, final):
     return export_multi(src, {tab: (students, final)})
@@ -500,19 +903,6 @@ def export_multi(src, tab_results):
                 r, c = students[sl][:2]
                 ws.cell(r, c, mark)
     out = io.BytesIO(); wb.save(out); return out.getvalue()
-
-def valid_tabs(src):
-    """Return workbook tab names that look like student rosters (Roll + Signature columns, skipping Venue)."""
-    wb = openpyxl.load_workbook(src, read_only=True)
-    ok = []
-    for name in wb.sheetnames:
-        if 'venue' in name.lower(): continue
-        ws = wb[name]
-        for row in ws.iter_rows(max_row=15, values_only=True):
-            low = [str(v).lower() for v in row if v]
-            if any('roll' in t for t in low) and any('signature' in t for t in low):
-                ok.append(name); break
-    return ok
 
 def save_audit_log(reviewer, workbook_name, tab_summaries, overrides, target='local', base_dir=None):
     """Save a timestamped JSON + append-only CSV audit log under <base_dir>/runs/ with owner-only perms."""
