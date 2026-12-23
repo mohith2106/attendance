@@ -159,6 +159,13 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
                     })
             st.divider()
 
+        if page_previews:
+            st.subheader(f'Detected sheet preview ({len(page_previews)} page(s))')
+            for fname, lbl_im in page_previews:
+                st.caption(f'{fname} — red circles: P/A read · orange double circles: needs review')
+                st.image(lbl_im, use_container_width=True)
+            st.divider()
+
         if clean_rows:
             st.success(f'✅ Read cleanly — {len(clean_rows)} row(s) (Absent shown first, then Present)')
             for item in clean_rows:
@@ -179,12 +186,6 @@ for ui_tab, tab in zip(ui_tabs, selected_tabs):
                         'tab': tab, 'sl': sl, 'roll': students[sl][2], 'name': students[sl][3],
                         'auto': r['mark'], 'final': picked or 'CHECK',
                     })
-
-        if page_previews:
-            with st.expander(f'Full labeled page images ({len(page_previews)})', expanded=False):
-                for fname, lbl_im in page_previews:
-                    st.caption(fname)
-                    st.image(lbl_im, use_container_width=True)
 
         pending += sum(v is None for v in final.values())
         vals = list(final.values())
