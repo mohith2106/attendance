@@ -2,6 +2,7 @@ import html
 import io
 import os
 import time
+import zipfile
 import streamlit as st
 import reports
 import security
@@ -18,14 +19,18 @@ if 'theme' not in st.session_state:
     qp_theme = st.query_params.get('theme')
     st.session_state.theme = qp_theme if qp_theme in ('light', 'dark') else 'auto'
 
-for k, v in (('started', False), ('bulk_undo', None), ('gs_preview', None), ('loaded_session', None)):
+for k, v in (('started', False), ('bulk_undo', None), ('gs_preview', None), ('loaded_session', None), ('prev_sig_state', None), ('confirm_reset_note', False)):
     if k not in st.session_state:
         st.session_state[k] = v
 
 
 def _toggle_theme():
-    st.session_state.theme = 'light' if st.session_state.theme == 'dark' else 'dark'
-    st.query_params['theme'] = st.session_state.theme
+    nxt = {'auto': 'dark', 'dark': 'light', 'light': 'auto'}.get(st.session_state.theme, 'dark')
+    st.session_state.theme = nxt
+    if nxt == 'auto':
+        st.query_params.pop('theme', None)
+    else:
+        st.query_params['theme'] = nxt
 
 
 def _theme_css(mode):
@@ -451,18 +456,21 @@ def _open_about():
     _render_info_sections()
 
 
-# ── Header bar with About link and Sun/Moon icon toggle ───────────────────────
-is_dark = st.session_state.theme == 'dark'
-h_brand, h_spacer, h_about, h_icon, h_theme = st.columns([3.5, 3.4, 1.15, 0.35, 1.25])
+# ── Header bar with About link and Auto/Light/Dark toggle ─────────────────────
+cur_theme = st.session_state.theme
+is_dark = cur_theme == 'dark'
+theme_label = 'Auto' if cur_theme == 'auto' else ('Light' if is_dark else 'Dark')
+theme_icon = 'sun' if is_dark else 'moon'
+h_brand, h_spacer, h_about, h_icon, h_theme = st.columns([3.5, 3.3, 1.15, 0.35, 1.35])
 with h_brand:
     st.markdown('<div class="brand-mark">Lab attendance</div>', unsafe_allow_html=True)
 with h_about:
     if st.button('About', key='hdr_about', use_container_width=True):
         _open_about()
 with h_icon:
-    st.markdown(f'<div style="padding-top:0.65rem;color:var(--text-2);">{_ICONS["sun" if is_dark else "moon"]}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div style="padding-top:0.65rem;color:var(--text-2);">{_ICONS[theme_icon]}</div>', unsafe_allow_html=True)
 with h_theme:
-    if st.button('Light' if is_dark else 'Dark', key='hdr_theme', use_container_width=True):
+    if st.button(f'Theme: {theme_label}', key='hdr_theme', use_container_width=True, help='Cycles Auto (matches device), Dark, and Light.'):
         _toggle_theme()
         st.rerun()
 
@@ -614,7 +622,7 @@ if saved_sessions:
             st.success(f"Loaded {len(data_s['decisions'])} saved decision(s) from {data_s['saved_at']}.")
 
 with st.expander('Download printable tick sheets (black on white)', expanded=False):
-    c1, c2, c3 = st.columns([1.8, 1, 1.3])
+    c1, c2, c3, c4 = st.columns([1.6, 0.9, 1.25, 1.35])
     with c1:
         p_tab = st.selectbox('Batch tab', master['tabs'], key='print_tab')
     with c2:
@@ -627,6 +635,21 @@ with st.expander('Download printable tick sheets (black on white)', expanded=Fal
             tick.make_pdf(p_students, p_tab, paper=paper)[0],
             f'tick_sheets_{p_tab.strip().replace(" ", "_")}_{paper}.pdf',
             use_container_width=True,
+        )
+    with c4:
+        st.write('')
+        all_buf = io.BytesIO()
+        with zipfile.ZipFile(all_buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            for t_all in master['tabs']:
+                t_pdf = tick.make_pdf(master['by_tab'][t_all], t_all, paper=paper)[0]
+                t_name = security.sanitize_filename(f'tick_sheets_{t_all.strip().replace(" ", "_")}_{paper}.pdf')
+                zf.writestr(t_name, t_pdf)
+        st.download_button(
+            'All batches (.zip)',
+            all_buf.getvalue(),
+            f'all_tick_sheets_{paper}.zip',
+            use_container_width=True,
+            key='dl_all_sheets',
         )
 
 # ── Step 2: Upload photos or PDFs ─────────────────────────────────────────────
@@ -1032,10 +1055,31 @@ if clean_rows:
 st.markdown('<div class="sec-h">Step 4 of 4 — Summary and download</div>', unsafe_allow_html=True)
 with st.container(border=True):
     render_kpis(tot_p, tot_a, pending_total, len(final_items))
+    if tab_summaries:
+        st.dataframe(
+            [
+                {'Batch': t, 'Present': s['P'], 'Absent': s['A'], 'To check': s['CHECK'], 'Total': s['P'] + s['A'] + s['CHECK']}
+                for t, s in tab_summaries.items()
+            ],
+            use_container_width=True, hide_index=True,
+        )
+    with st.expander(f'Changed by you ({len(overrides)})', expanded=False):
+        if overrides:
+            st.dataframe(overrides, use_container_width=True, hide_index=True)
+        else:
+            st.caption('No rows changed from the initial reading.')
     reviewer = st.text_input('Your name (saved in the audit log)', max_chars=security.MAX_REVIEWER_LEN, placeholder='Example: Prof. Sharma', key='reviewer_inp')
     clean_reviewer = security.sanitize_text(reviewer)
     sig_state = str(sorted((x['rec']['uid'], x['final']) for x in final_items))
+    prev_sig = st.session_state.prev_sig_state
+    if prev_sig is not None and prev_sig != sig_state and st.session_state.get(f'ok_{prev_sig}'):
+        st.session_state.confirm_reset_note = True
+    st.session_state.prev_sig_state = sig_state
     ok = st.checkbox('I compared the roll numbers and results with the paper', key=f'ok_{sig_state}')
+    if ok:
+        st.session_state.confirm_reset_note = False
+    elif st.session_state.confirm_reset_note:
+        st.caption('Confirmation cleared because you changed a row. Please confirm again before downloading.')
 
     reasons = []
     if pending_total:

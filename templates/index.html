@@ -12,8 +12,12 @@
   <div class="hdr-inner">
     <a href="#" class="brand" id="nav-home">Lab attendance</a>
     <div class="hdr-actions">
+      <button type="button" class="btn-ghost" id="btn-history">History</button>
       <button type="button" class="btn-ghost" id="btn-about">About</button>
-      <button type="button" class="btn-ghost" id="btn-theme" aria-label="Toggle theme"></button>
+      <button type="button" class="btn-ghost btn-theme" id="btn-theme" aria-label="Toggle light or dark mode">
+        <span id="theme-icon" aria-hidden="true"></span>
+        <span id="theme-label">Theme</span>
+      </button>
     </div>
   </div>
 </header>
@@ -30,27 +34,49 @@
   <!-- WORKFLOW -->
   <section id="view-app" hidden>
     <nav class="stepper" aria-label="Progress">
-      <div class="step" data-step="1"><span class="step-num">1</span>Roster</div>
-      <div class="step" data-step="2"><span class="step-num">2</span>Upload photos</div>
-      <div class="step" data-step="3"><span class="step-num">3</span>Review</div>
-      <div class="step" data-step="4"><span class="step-num">4</span>Summary</div>
+      <button type="button" class="step" data-step="1"><span class="step-num">1</span>Student list</button>
+      <button type="button" class="step" data-step="2"><span class="step-num">2</span>Upload photos</button>
+      <button type="button" class="step" data-step="3"><span class="step-num">3</span>Review</button>
+      <button type="button" class="step" data-step="4"><span class="step-num">4</span>Summary</button>
     </nav>
 
     <!-- STEP 1 -->
     <div class="panel" id="step-1">
-      <h2 class="step-h">Step 1 of 4 — Upload roster</h2>
-      <p class="muted">Upload your .xlsx attendance workbook. Venue tabs are skipped automatically.</p>
-      <input type="file" id="roster-input" accept=".xlsx" class="file-in" />
+      <h2 class="step-h">Step 1 of 4 — Upload student list</h2>
+      <p class="muted">Upload your .xlsx attendance file. Venue tabs are skipped automatically.</p>
+      <label class="dropzone" id="roster-drop" for="roster-input">
+        <input type="file" id="roster-input" accept=".xlsx" class="sr-only" />
+        <strong>Choose student list (.xlsx)</strong>
+        <span class="muted">or drop the file here</span>
+      </label>
       <div id="roster-msg" class="msg-slot"></div>
+
       <div id="roster-info" hidden>
         <div class="chips" id="roster-chips"></div>
         <div id="sanity-box" class="note-box" hidden></div>
-        <div class="inline-row">
-          <select id="print-tab" class="sel"></select>
-          <select id="print-paper" class="sel">
-            {% for p in papers %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
-          </select>
-          <a id="print-link" class="btn-secondary" href="#" download>Download printable sheets</a>
+
+        <div id="saved-sessions-box" class="sub-panel" hidden>
+          <div class="sub-panel-title">Resume a saved session</div>
+          <div class="inline-row">
+            <select id="session-select" class="sel"></select>
+            <button type="button" class="btn-secondary" id="btn-load-session">Load saved decisions</button>
+          </div>
+          <div id="session-msg" class="msg-slot"></div>
+        </div>
+
+        <div class="sub-panel">
+          <div class="sub-panel-title">Printable tick sheets (black on white)</div>
+          <div class="inline-row">
+            <select id="print-tab" class="sel" aria-label="Batch tab"></select>
+            <select id="print-paper" class="sel" aria-label="Paper size">
+              {% for p in papers %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
+            </select>
+            <a id="print-link" class="btn-secondary" href="#" download>Download sheet PDF</a>
+            <a id="print-all-link" class="btn-secondary" href="/api/printable-all?paper=A4" download>Download all batches (.zip)</a>
+          </div>
+        </div>
+
+        <div class="inline-row footer-row">
           <button type="button" class="btn-primary" id="to-step-2">Next: Upload photos</button>
         </div>
       </div>
@@ -59,39 +85,72 @@
     <!-- STEP 2 -->
     <div class="panel" id="step-2" hidden>
       <h2 class="step-h">Step 2 of 4 — Upload photos</h2>
-      <p class="muted">Add photos or PDFs of all ticked pages (JPG, PNG, PDF, HEIC, WebP, BMP, TIFF).</p>
-      <input type="file" id="scans-input" accept=".jpg,.jpeg,.png,.pdf,.heic,.heif,.webp,.bmp,.tif,.tiff" multiple class="file-in" />
-      <label class="chk-line"><input type="checkbox" id="blank-check" /> Hold blank rows (nothing ticked) for review instead of marking A</label>
-      <div class="inline-row">
-        <button type="button" class="btn-secondary" id="back-to-1">Back</button>
-        <button type="button" class="btn-primary" id="btn-read">Read pages</button>
+      <p class="muted">Add photos or PDFs of all ticked pages (JPG, PNG, PDF, HEIC, WebP, BMP, TIFF). You can add more photos or remove a single blurry page anytime.</p>
+      <label class="dropzone" id="scans-drop" for="scans-input">
+        <input type="file" id="scans-input" accept=".jpg,.jpeg,.png,.pdf,.heic,.heif,.webp,.bmp,.tif,.tiff" multiple class="sr-only" />
+        <strong>Choose photos or PDFs</strong>
+        <span class="muted">or drop files here</span>
+      </label>
+      <input type="file" id="replace-input" accept=".jpg,.jpeg,.png,.pdf,.heic,.heif,.webp,.bmp,.tif,.tiff" class="sr-only" />
+
+      <label class="chk-line"><input type="checkbox" id="blank-check" /> Ask me about blank rows</label>
+
+      <div id="read-progress" class="progress-wrap" hidden>
+        <div class="progress-text" id="read-progress-text">Reading pages...</div>
+        <div class="progress-track"><div class="progress-fill" id="read-progress-fill"></div></div>
       </div>
+
       <div id="scans-msg" class="msg-slot"></div>
-      <div id="page-status"></div>
+      <div id="page-status" class="page-list"></div>
+      <div id="manual-match-list"></div>
+
+      <div class="inline-row footer-row">
+        <button type="button" class="btn-secondary" id="back-to-1">Back</button>
+        <button type="button" class="btn-secondary" id="btn-clear-scans" hidden>Clear all photos</button>
+        <button type="button" class="btn-primary" id="to-step-3" disabled>Go to review</button>
+      </div>
     </div>
 
     <!-- STEP 3 -->
     <div class="panel" id="step-3" hidden>
       <h2 class="step-h">Step 3 of 4 — Review</h2>
       <div class="pin-bar" id="pin-bar"></div>
-      <div class="key-bar">Keys: <kbd>↑</kbd> <kbd>↓</kbd> move row &middot; <kbd>P</kbd> present &middot; <kbd>A</kbd> absent</div>
+      <div class="key-bar">
+        Keys: <kbd>↑</kbd> <kbd>↓</kbd> move &middot; <kbd>P</kbd> present &middot; <kbd>A</kbd> absent &middot; <kbd>N</kbd> next to check &middot; <kbd>Z</kbd> undo
+      </div>
 
-      <h3 class="sub-h t-warn">Needs your check</h3>
-      <p class="muted">Nothing is pre-selected for doubtful rows. Pick P or A for each.</p>
-      <div id="list-check" class="row-list"></div>
+      <div id="review-alert" class="note-box" hidden></div>
+
+      <div class="review-section">
+        <h3 class="sub-h c-warn">Needs your check</h3>
+        <p class="muted">Nothing is pre-selected for doubtful rows. Pick P or A for each.</p>
+        <div id="list-check" class="row-list"></div>
+      </div>
 
       <details class="sec-details" id="preview-details" open>
-        <summary>Sheet preview (red circles show detected boxes)</summary>
-        <div id="preview-list"></div>
+        <summary>Sheet preview (click any image to zoom)</summary>
+        <div id="preview-list" class="preview-grid"></div>
       </details>
 
       <details class="sec-details" id="missing-details" hidden>
         <summary id="missing-sum">Not in uploaded photos</summary>
-        <div id="missing-list" class="muted"></div>
+        <div id="missing-list" class="muted table-scroll"></div>
       </details>
 
-      <h3 class="sub-h t-bad">Absent</h3>
-      <div id="list-absent" class="row-list"></div>
+      <div class="toolbar">
+        <input type="search" id="row-search" class="txt-in search-in" placeholder="Find by roll number, name, or serial number" aria-label="Search rows" />
+        <select id="tab-filter" class="sel" aria-label="Filter by batch"><option value="">All batches</option></select>
+        <button type="button" class="btn-secondary" id="btn-bulk-p">Mark filtered P</button>
+        <button type="button" class="btn-secondary" id="btn-bulk-a">Mark filtered A</button>
+        <button type="button" class="btn-secondary" id="btn-undo" disabled>Undo</button>
+        <button type="button" class="btn-secondary" id="btn-save-progress">Save progress</button>
+      </div>
+      <div id="review-msg" class="msg-slot"></div>
+
+      <div class="review-section">
+        <h3 class="sub-h c-bad" id="absent-head">Absent</h3>
+        <div id="list-absent" class="row-list"></div>
+      </div>
 
       <details class="sec-details" id="present-details">
         <summary id="present-sum">Present</summary>
@@ -109,22 +168,94 @@
     <div class="panel" id="step-4" hidden>
       <h2 class="step-h">Step 4 of 4 — Summary and download</h2>
       <div class="kpi-grid" id="summary-kpis"></div>
-      <label class="field-lbl" for="reviewer-name">Your name (saved in the audit log)</label>
-      <input type="text" id="reviewer-name" class="txt-in" placeholder="Example: Prof. Sharma" maxlength="80" />
+
+      <div id="batch-summary-wrap" class="sub-panel">
+        <div class="sub-panel-title">Totals by batch</div>
+        <div id="batch-summary-table" class="table-scroll"></div>
+      </div>
+
+      <details class="sec-details" id="overrides-details">
+        <summary id="overrides-sum">Changed by you (0)</summary>
+        <div id="overrides-list" class="table-scroll"></div>
+      </details>
+
+      <div class="field-pair">
+        <div>
+          <label class="field-lbl" for="reviewer-name">Your name (saved in History)</label>
+          <input type="text" id="reviewer-name" class="txt-in" placeholder="Example: Prof. Sharma" maxlength="80" />
+        </div>
+        <div>
+          <label class="field-lbl" for="exam-date">Exam date (for absentee message)</label>
+          <input type="text" id="exam-date" class="txt-in" placeholder="Example: 25 Dec 2026" maxlength="40" />
+        </div>
+      </div>
       <label class="chk-line"><input type="checkbox" id="paper-ok" /> I compared the roll numbers and results with the paper</label>
+      <div id="confirm-reset-note" class="note-box" hidden>Confirmation cleared because you changed a row. Please confirm again before downloading.</div>
+
       <div class="inline-row footer-row">
         <button type="button" class="btn-secondary" id="back-to-3">Back to review</button>
         <button type="button" class="btn-primary" id="dl-xlsx" disabled>Download attendance sheet</button>
         <span id="dl-reason" class="muted"></span>
       </div>
-      <div class="inline-row" id="extra-exports" hidden>
-        <button type="button" class="btn-secondary" id="dl-csv">Download absentee CSV</button>
-        <button type="button" class="btn-secondary" id="dl-pdf">Download summary PDF</button>
+
+      <!-- Simple copy-paste into Google Sheets (no Google Cloud setup) -->
+      <div id="simple-gs-wrap" class="sub-panel" hidden>
+        <div class="sub-panel-title">Paste into Google Sheets (no setup)</div>
+        <p class="muted" style="margin:0 0 8px;">Copy a batch column below, click the first cell of the <strong>Signature</strong> column in Google Sheets, and press <kbd>Cmd</kbd>+<kbd>V</kbd> (or <kbd>Ctrl</kbd>+<kbd>V</kbd>).</p>
+        <div id="copy-col-buttons" class="inline-row" style="margin-top:6px;"></div>
+        <div id="copy-col-notes" class="muted" style="margin-top:6px;"></div>
+        <div class="inline-row" style="margin-top:10px;">
+          <a href="https://sheets.new" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm">Open new Google Sheet (sheets.new)</a>
+        </div>
+      </div>
+
+      <!-- WhatsApp-ready absentee list -->
+      <div id="whatsapp-wrap" class="sub-panel" hidden>
+        <div class="sub-panel-title">Share absent students (WhatsApp-ready)</div>
+        <pre id="absentee-preview" class="copy-preview"></pre>
+        <div class="inline-row" style="margin-top:8px;">
+          <button type="button" class="btn-primary btn-sm" id="btn-copy-absentees">Copy absentee list</button>
+          <button type="button" class="btn-secondary btn-sm" id="dl-csv">Download absentee CSV</button>
+          <button type="button" class="btn-secondary btn-sm" id="dl-pdf">Download summary PDF</button>
+          <span id="copy-msg" class="muted"></span>
+        </div>
       </div>
       <div id="export-msg" class="msg-slot"></div>
+
+      <!-- Optional advanced Google Sheets direct update (service account) -->
+      <details class="sec-details" id="gs-details" data-local-key="{{ '1' if has_local_key else '0' }}" hidden>
+        <summary>Advanced: update Google Sheet automatically (service account)</summary>
+        <p class="muted">Only needed if you already have a Google Cloud <code>service_account.json</code>. Otherwise use <strong>Paste into Google Sheets</strong> above.</p>
+        <label class="field-lbl" for="gs-url">Google Sheet URL or ID</label>
+        <input type="text" id="gs-url" class="txt-in" placeholder="https://docs.google.com/spreadsheets/d/..." />
+        <div id="gs-key-wrap">
+          {% if has_local_key %}
+            <p class="muted">Using local <code>service_account.json</code>.</p>
+          {% else %}
+            <label class="field-lbl" for="gs-key">service_account.json (kept in memory only, never saved)</label>
+            <input type="file" id="gs-key" accept=".json" class="file-in" />
+          {% endif %}
+        </div>
+        <div class="inline-row">
+          <button type="button" class="btn-secondary" id="btn-gs-preview">Preview changes (dry run)</button>
+          <button type="button" class="btn-primary" id="btn-gs-sync" disabled>Confirm and update Google Sheet</button>
+        </div>
+        <div id="gs-msg" class="msg-slot"></div>
+        <div id="gs-preview-table" class="table-scroll"></div>
+      </details>
     </div>
   </section>
 </main>
+
+<!-- HISTORY DIALOG -->
+<dialog id="history-dialog" class="modal">
+  <div class="modal-head">
+    <h2>History</h2>
+    <button type="button" class="btn-ghost" id="btn-close-history">Close</button>
+  </div>
+  <p class="muted" style="margin-top:0;">Past attendance downloads saved privately on this computer.</p>
+  <div id="history-body" class="table-scroll"></div>
+</dialog>
 
 <!-- ABOUT DIALOG (keeps progress untouched) -->
 <dialog id="about-dialog" class="modal">
@@ -135,13 +266,44 @@
   <div id="about-info-slot"></div>
 </dialog>
 
+<!-- IMAGE ZOOM LIGHTBOX -->
+<dialog id="lightbox" class="modal lightbox-modal">
+  <div class="modal-head">
+    <h2 id="lightbox-title">Preview</h2>
+    <button type="button" class="btn-ghost" id="btn-close-lightbox">Close</button>
+  </div>
+  <div class="lightbox-body">
+    <img id="lightbox-img" alt="Zoomed preview" />
+  </div>
+</dialog>
+
 <template id="info-tpl">
   <h3 class="sub-h">How it works</h3>
   <div class="how-grid">
-    <div class="how-item"><span class="how-num">1</span><div><strong>Print</strong><p>Download tick sheets made from your roster.</p></div></div>
-    <div class="how-item"><span class="how-num">2</span><div><strong>Mark</strong><p>Tick one box for each student.</p></div></div>
-    <div class="how-item"><span class="how-num">3</span><div><strong>Photograph</strong><p>Keep all four corner squares in view.</p></div></div>
-    <div class="how-item"><span class="how-num">4</span><div><strong>Check and download</strong><p>Fix anything flagged, then get the filled sheet.</p></div></div>
+    <div class="how-item">
+      <div class="how-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+      </div>
+      <div><strong>1. Print</strong><p>Download tick sheets made from your roster.</p></div>
+    </div>
+    <div class="how-item">
+      <div class="how-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><polyline points="8 12 11 15 16 9"/></svg>
+      </div>
+      <div><strong>2. Mark</strong><p>Tick one box for each student.</p></div>
+    </div>
+    <div class="how-item">
+      <div class="how-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+      </div>
+      <div><strong>3. Photograph</strong><p>Keep all four corner squares in view.</p></div>
+    </div>
+    <div class="how-item">
+      <div class="how-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 11 17 15 13"/></svg>
+      </div>
+      <div><strong>4. Check and download</strong><p>Fix anything flagged, then get the filled sheet.</p></div>
+    </div>
   </div>
   <h3 class="sub-h">What the marks mean</h3>
   <table class="marks-tbl">
@@ -158,7 +320,7 @@
     <li>It can make mistakes, so compare the results with the paper.</li>
     <li>Use flat pages and even light.</li>
     <li>Your original workbook is not changed; you download a filled copy.</li>
-    <li>Student data is processed locally on this computer (<code>127.0.0.1</code>). Files stay on your Mac. Audit logs are saved in <code>runs/</code> with owner-only permissions.</li>
+    <li>Student data is processed locally on this computer (<code>127.0.0.1</code>). Files stay on your computer unless you choose to update a Google Sheet. Saved progress and History stay on this computer with owner-only permissions.</li>
   </ul>
 </template>
 
