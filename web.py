@@ -1,17 +1,23 @@
-"""Keyboard-first Flask frontend for Lab attendance.
+"""Single keyboard-first Flask frontend for Lab attendance.
 Calls tick.py, security.py, and reports.py unchanged.
-Binds strictly to 127.0.0.1 with CSRF protection and owner-only session files.
+Binds strictly to 127.0.0.1 by default. Opt-in PHONE_MODE=1 enables a private
+token-protected upload-only endpoint (/phone/<token>) for local Wi-Fi photos
+while blocking non-localhost access to every coordinator route.
 """
 
 import base64
+import datetime
 import hashlib
+import hmac
 import io
 import json
 import os
 import secrets
+import socket
 import uuid
 import zipfile
 import cv2
+import numpy as np
 from flask import Flask, jsonify, render_template, request, send_file, session
 import reports
 import security
@@ -23,32 +29,98 @@ app.config['MAX_CONTENT_LENGTH'] = 60 * 1024 * 1024
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
-# In-memory store keyed by random server-side session token (local single-user desktop app)
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_SA_KEY = os.path.join(ROOT_DIR, 'service_account.json')
+LOCALHOST_IPS = {'127.0.0.1', '::1', 'localhost'}
+
+# Phone upload mode (opt-in via PHONE_MODE=1 / ./run.sh --phone)
+PHONE_MODE = os.environ.get('PHONE_MODE') == '1'
+PHONE_TOKEN = secrets.token_urlsafe(16)
+PHONE_RECEIVED = 0
+RUNTIME_PORT = int(os.environ.get('PORT', '5050'))
+
+# Admin auth state (optional ADMIN_PASSWORD; always localhost-only)
+ADMIN_FAILS = 0
+ADMIN_LOCK_UNTIL = 0.0
+
+# In-memory store keyed by random server-side session token + disk auto-save
 STORE = {}
-DEFAULT_SA_KEY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'service_account.json')
+ACTIVE_SID = None
+
+
+def _active_state_dir():
+    d = os.path.join(ROOT_DIR, 'runs', 'active_state')
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    security.secure_chmod(os.path.dirname(d), is_dir=True)
+    security.secure_chmod(d, is_dir=True)
+    return d
+
+
+def _active_paths():
+    d = _active_state_dir()
+    return os.path.join(d, 'active_roster.xlsx'), os.path.join(d, 'active_state.json')
+
+
+def _empty_state():
+    return {
+        'book_bytes': None,
+        'book_name': '',
+        'master': None,
+        'uploads': [],
+        'saved_rows': None,
+        'decisions': {},
+        'reviewer': '',
+        'exam_date': '',
+        'blank_as_check': False,
+        'gs_preview': None,
+    }
 
 
 def _get_sid():
+    global ACTIVE_SID
     sid = session.get('sid')
     if not sid or sid not in STORE:
         sid = uuid.uuid4().hex
         session['sid'] = sid
         session['csrf'] = secrets.token_hex(16)
-        STORE[sid] = {
-            'book_bytes': None,
-            'book_name': '',
-            'master': None,
-            'uploads': [],        # list of per-file upload dicts
-            'saved_rows': None,   # list of synthesized items when resuming without photos
-            'decisions': {},      # uid -> 'P'|'A' (preserved across add/remove)
-            'gs_preview': None,   # (sheet_id, decisions_hash, preview_report)
-        }
+        STORE[sid] = _empty_state()
+    if request.remote_addr in LOCALHOST_IPS:
+        ACTIVE_SID = sid
     return sid, STORE[sid]
 
 
 def _check_csrf():
     tok = request.headers.get('X-CSRF-Token', '')
     return bool(tok and secrets.compare_digest(tok, session.get('csrf', '')))
+
+
+def _check_phone_token(supplied):
+    return bool(PHONE_MODE and supplied and hmac.compare_digest(str(supplied), PHONE_TOKEN))
+
+
+def _lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('10.255.255.255', 1))
+        ip = s.getsockname()[0]
+    except Exception:
+        ip = '127.0.0.1'
+    finally:
+        s.close()
+    return ip
+
+
+@app.before_request
+def _enforce_localhost_for_coordinator():
+    """When PHONE_MODE=1 binds to 0.0.0.0, block every non-localhost route except /phone/<token>."""
+    if request.remote_addr in LOCALHOST_IPS:
+        return None
+    if not PHONE_MODE:
+        return jsonify({'error': 'Access restricted to localhost.'}), 403
+    path = request.path or ''
+    if path == f'/phone/{PHONE_TOKEN}' or path == f'/api/phone/{PHONE_TOKEN}/upload':
+        return None
+    return jsonify({'error': 'Access restricted to localhost.'}), 403
 
 
 def _img_data_url(arr, quality=84):
@@ -58,6 +130,352 @@ def _img_data_url(arr, quality=84):
     if not ok:
         return ''
     return 'data:image/jpeg;base64,' + base64.b64encode(buf.tobytes()).decode('ascii')
+
+
+def _data_url_to_arr(url):
+    if not url or ',' not in url:
+        return None
+    try:
+        raw = base64.b64decode(url.split(',', 1)[1])
+        arr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if arr is None:
+            return None
+        return cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
+    except Exception:
+        return None
+
+
+def _persist_active_state(st, save_roster=False):
+    """Persist the active session to owner-only files under runs/active_state/."""
+    if not st or not st.get('book_bytes'):
+        return
+    try:
+        r_path, j_path = _active_paths()
+        if save_roster or not os.path.exists(r_path):
+            tmp_r = r_path + '.tmp'
+            with open(tmp_r, 'wb') as f:
+                f.write(st['book_bytes'])
+            os.replace(tmp_r, r_path)
+            security.secure_chmod(r_path)
+
+        ser_uploads = []
+        for up in st['uploads']:
+            if not up['ok']:
+                ser_uploads.append({
+                    'id': up['id'], 'name': up['name'], 'ok': False,
+                    'message': up.get('message', ''), 'pages': [],
+                })
+                continue
+            ser_pages = []
+            for pg in up['pages']:
+                if pg.get('needs_manual'):
+                    # Store lightweight preview/crops so unmatched pages survive restart
+                    ser_pages.append({
+                        'page_id': pg['page_id'],
+                        'label': pg['label'],
+                        'needs_manual': True,
+                        'message': pg.get('message', ''),
+                        'preview_url': pg.get('preview_url', ''),
+                        'im_url': _img_data_url(pg.get('im'), 74),
+                        'rs': [
+                            {'mark': r['mark'], 'why': r['why'], 'crop_url': r.get('crop_url') or _img_data_url(r.get('crop'), 80),
+                             'zoom_url': r.get('zoom_url') or _img_data_url(reports.zoom_checkbox_strip(r.get('crop')), 82)}
+                            for r in pg.get('rs', [])
+                        ],
+                        'previews': [], 'items': [],
+                    })
+                else:
+                    ser_pages.append({
+                        'page_id': pg.get('page_id', ''),
+                        'label': pg['label'],
+                        'needs_manual': False,
+                        'message': pg.get('message', ''),
+                        'previews': pg.get('previews', []),
+                        'items': [
+                            {
+                                'file': it['file'],
+                                'rec': it['rec'],
+                                'mark': it['mark'],
+                                'why': it['why'],
+                                'crop_url': it.get('crop_url', ''),
+                                'zoom_url': it.get('zoom_url', ''),
+                            }
+                            for it in pg.get('items', [])
+                        ],
+                    })
+            ser_uploads.append({'id': up['id'], 'name': up['name'], 'ok': True, 'pages': ser_pages})
+
+        payload = {
+            'saved_at': datetime.datetime.now().isoformat(timespec='seconds'),
+            'book_name': st['book_name'],
+            'reviewer': st.get('reviewer', ''),
+            'exam_date': st.get('exam_date', ''),
+            'blank_as_check': bool(st.get('blank_as_check')),
+            'decisions': st.get('decisions', {}),
+            'uploads': ser_uploads,
+            'saved_rows': [
+                {
+                    'file': it['file'], 'rec': it['rec'], 'mark': it['mark'],
+                    'why': it['why'], 'crop_url': '', 'zoom_url': '',
+                }
+                for it in (st.get('saved_rows') or [])
+            ] or None,
+        }
+        tmp_j = j_path + '.tmp'
+        with open(tmp_j, 'w', encoding='utf-8') as f:
+            json.dump(payload, f)
+        os.replace(tmp_j, j_path)
+        security.secure_chmod(j_path)
+    except Exception:
+        pass
+
+
+def _autosave_summary():
+    r_path, j_path = _active_paths()
+    if not (os.path.exists(r_path) and os.path.exists(j_path)):
+        return None
+    try:
+        with open(j_path, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        item_count = sum(
+            len(pg.get('items', []))
+            for up in d.get('uploads', []) if up.get('ok')
+            for pg in up.get('pages', []) if not pg.get('needs_manual')
+        )
+        if not item_count and d.get('saved_rows'):
+            item_count = len(d['saved_rows'])
+        return {
+            'saved_at': str(d.get('saved_at', '')).replace('T', ' '),
+            'workbook': d.get('book_name', ''),
+            'upload_count': len(d.get('uploads', [])),
+            'row_count': item_count,
+        }
+    except Exception:
+        return None
+
+
+def _restore_active_state(st):
+    r_path, j_path = _active_paths()
+    if not (os.path.exists(r_path) and os.path.exists(j_path)):
+        return False
+    with open(r_path, 'rb') as f:
+        book_bytes = f.read()
+    with open(j_path, 'r', encoding='utf-8') as f:
+        d = json.load(f)
+    tabs = tick.valid_tabs(io.BytesIO(book_bytes))
+    if not tabs:
+        return False
+    master = tick.build_master_roster(book_bytes, tabs=tabs)
+    uploads = []
+    for up in d.get('uploads', []):
+        if not up.get('ok'):
+            uploads.append(up)
+            continue
+        pages = []
+        for pg in up.get('pages', []):
+            if pg.get('needs_manual'):
+                pg_restored = dict(pg)
+                pg_restored['im'] = _data_url_to_arr(pg.get('im_url', ''))
+                pages.append(pg_restored)
+            else:
+                pages.append(pg)
+        uploads.append({'id': up['id'], 'name': up['name'], 'ok': True, 'pages': pages})
+    st['book_bytes'] = book_bytes
+    st['book_name'] = d.get('book_name', 'roster.xlsx')
+    st['master'] = master
+    st['uploads'] = uploads
+    st['saved_rows'] = d.get('saved_rows')
+    st['decisions'] = d.get('decisions') or {}
+    st['reviewer'] = d.get('reviewer', '')
+    st['exam_date'] = d.get('exam_date', '')
+    st['blank_as_check'] = bool(d.get('blank_as_check'))
+    st['gs_preview'] = None
+    return True
+
+
+def _clear_active_state():
+    r_path, j_path = _active_paths()
+    for p in (r_path, j_path):
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except OSError:
+            pass
+
+
+# ── Local aggregate-only admin metrics (zero student names/rolls) ─────────────
+def _metrics_path():
+    d = os.path.join(ROOT_DIR, 'runs')
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    security.secure_chmod(d, is_dir=True)
+    return os.path.join(d, 'admin_metrics.json')
+
+
+def _default_metrics():
+    return {
+        'counts': {
+            'roster_uploads': 0,
+            'scan_files': 0,
+            'scan_errors': 0,
+            'conflicts_caught': 0,
+            'duplicates_caught': 0,
+            'phone_uploads': 0,
+            'exports_xlsx': 0,
+            'exports_csv': 0,
+            'exports_pdf': 0,
+            'gs_syncs': 0,
+            'sessions_saved': 0,
+        },
+        'daily_events': {},  # YYYY-MM-DD -> count
+        'recent': [],        # last 60 aggregate-only events
+    }
+
+
+def _load_metrics():
+    p = _metrics_path()
+    if not os.path.exists(p):
+        return _default_metrics()
+    try:
+        with open(p, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        base = _default_metrics()
+        base['counts'].update(d.get('counts') or {})
+        base['daily_events'] = dict(d.get('daily_events') or {})
+        base['recent'] = list(d.get('recent') or [])
+        return base
+    except Exception:
+        return _default_metrics()
+
+
+def _save_metrics(m):
+    p = _metrics_path()
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(m, f, indent=2)
+    os.replace(tmp, p)
+    security.secure_chmod(p)
+
+
+def _record_event(kind, count_key=None, detail='', count_inc=1):
+    try:
+        m = _load_metrics()
+        if count_key:
+            m['counts'][count_key] = int(m['counts'].get(count_key, 0)) + int(count_inc)
+        day = datetime.date.today().isoformat()
+        m['daily_events'][day] = int(m['daily_events'].get(day, 0)) + 1
+        m['recent'].insert(0, {
+            'time': datetime.datetime.now().isoformat(timespec='seconds'),
+            'event': kind,
+            'detail': security.sanitize_text(detail, max_len=120),
+        })
+        m['recent'] = m['recent'][:60]
+        _save_metrics(m)
+    except Exception:
+        pass
+
+
+def _configured_admin_password():
+    val = os.environ.get('ADMIN_PASSWORD', '').strip()
+    return val or None
+
+
+def _is_admin_authed():
+    if not _configured_admin_password():
+        return True
+    return bool(session.get('admin_ok'))
+
+
+def _build_admin_stats():
+    """Combine aggregate metrics with historical runs/audit_*.json (no PII exposed)."""
+    m = _load_metrics()
+    runs_dir = os.path.join(ROOT_DIR, 'runs')
+    audit_runs = []
+    tot_p = tot_a = tot_overrides = tot_students = 0
+    unique_reviewers = set()
+    unique_workbooks = set()
+    daily_runs = {}
+    targets = {'xlsx': 0, 'google_sheet': 0, 'csv': m['counts']['exports_csv'], 'pdf': m['counts']['exports_pdf']}
+
+    if os.path.isdir(runs_dir):
+        for fn in sorted(os.listdir(runs_dir), reverse=True):
+            if not fn.startswith('audit_') or not fn.endswith('.json'):
+                continue
+            try:
+                with open(os.path.join(runs_dir, fn), 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+            except Exception:
+                continue
+            ts = str(d.get('timestamp', ''))
+            day = ts[:10]
+            if len(day) == 10:
+                daily_runs[day] = daily_runs.get(day, 0) + 1
+            tabs = d.get('tabs') or {}
+            rp = sum(int(s.get('P', 0)) for s in tabs.values())
+            ra = sum(int(s.get('A', 0)) for s in tabs.values())
+            ov = len(d.get('overrides') or [])
+            tot_p += rp
+            tot_a += ra
+            tot_students += rp + ra
+            tot_overrides += ov
+            rev = str(d.get('reviewer', '')).strip()
+            wb = str(d.get('workbook', '')).strip()
+            if rev:
+                unique_reviewers.add(rev.lower())
+            if wb:
+                unique_workbooks.add(wb.lower())
+            tgt = str(d.get('target', 'xlsx'))
+            targets[tgt] = targets.get(tgt, 0) + 1
+            audit_runs.append({
+                'timestamp': ts.replace('T', ' '),
+                'workbook': wb,
+                'reviewer': rev,
+                'target': tgt,
+                'batches': len(tabs),
+                'P': rp,
+                'A': ra,
+                'overrides': ov,
+            })
+
+    sess_dir = os.path.join(runs_dir, 'sessions')
+    saved_sessions_count = len([f for f in os.listdir(sess_dir) if f.endswith('.json')]) if os.path.isdir(sess_dir) else 0
+
+    # Last 14 calendar days chart data
+    today = datetime.date.today()
+    chart_14d = []
+    for i in range(13, -1, -1):
+        day = (today - datetime.timedelta(days=i)).isoformat()
+        chart_14d.append({
+            'day': day,
+            'label': (today - datetime.timedelta(days=i)).strftime('%d %b'),
+            'runs': daily_runs.get(day, 0),
+            'events': int(m['daily_events'].get(day, 0)),
+        })
+
+    total_exports = sum(targets.values())
+    override_rate = round((tot_overrides / tot_students) * 100, 1) if tot_students else 0.0
+    return {
+        'password_protected': bool(_configured_admin_password()),
+        'active_sessions': len(STORE),
+        'has_autosave': _autosave_summary() is not None,
+        'phone_mode': PHONE_MODE,
+        'counts': {
+            **m['counts'],
+            'audit_exports': len(audit_runs),
+            'total_exports': total_exports,
+            'students_checked': tot_students,
+            'present_total': tot_p,
+            'absent_total': tot_a,
+            'overrides_total': tot_overrides,
+            'override_rate': override_rate,
+            'unique_reviewers': len(unique_reviewers),
+            'unique_workbooks': len(unique_workbooks),
+            'saved_sessions': saved_sessions_count,
+        },
+        'targets': targets,
+        'chart_14d': chart_14d,
+        'audit_runs': audit_runs[:40],
+        'recent_events': m['recent'][:30],
+    }
 
 
 def _decisions_hash(items, decisions):
@@ -82,14 +500,23 @@ def _build_records_for_slice(tab, sl_slice):
     ]
 
 
+def _encode_item(file_label, rec, mark, why, crop):
+    return {
+        'file': file_label,
+        'rec': rec,
+        'mark': mark,
+        'why': why,
+        'crop_url': _img_data_url(crop, 82) if crop is not None else '',
+        'zoom_url': _img_data_url(reports.zoom_checkbox_strip(crop), 84) if crop is not None else '',
+    }
+
+
 def _recompute(st):
-    """Deduplicate all resolved uploads, catch conflicts, and build JSON-ready state."""
+    """Deduplicate all resolved uploads, catch every overlap/conflict, and build JSON-ready state."""
     master = st['master']
-    raw = []
-    previews = []
-    page_status = []
-    errors = []
-    manual_pages = []
+    raw, previews, page_status, errors, manual_pages = [], [], [], [], []
+    per_upload_marks = {}   # upload_id -> {'name', 'marks': {uid: set_of_marks}, 'raw_count', 'p', 'a', 'check'}
+    sources_by_uid = {}     # uid -> list of {'upload_id', 'file', 'mark'}
 
     for up in st['uploads']:
         uid_up = up['id']
@@ -100,53 +527,136 @@ def _recompute(st):
                 'name': up['name'],
                 'ok': False,
                 'needs_manual': False,
+                'has_conflict': False,
+                'has_duplicate': False,
+                'stats': None,
                 'message': up['message'],
             })
             continue
 
-        # A file can contain multiple pages (e.g., multi-page PDF or TIFF)
+        up_stat = {'name': up['name'], 'marks': {}, 'raw_count': 0, 'p': 0, 'a': 0, 'check': 0, 'internal_dups': 0, 'internal_conflicts': 0}
+        per_upload_marks[uid_up] = up_stat
+
         up_manual = [pg for pg in up['pages'] if pg.get('needs_manual')]
-        if up_manual:
-            for pg in up_manual:
-                manual_pages.append({
-                    'upload_id': uid_up,
-                    'page_id': pg['page_id'],
-                    'name': pg['label'],
-                    'row_count': len(pg['rs']),
-                    'preview_url': pg['preview_url'],
-                })
-                page_status.append({
-                    'upload_id': uid_up,
-                    'page_id': pg['page_id'],
-                    'name': pg['label'],
-                    'ok': False,
-                    'needs_manual': True,
-                    'row_count': len(pg['rs']),
-                    'message': f'Could not match roll numbers automatically ({len(pg["rs"])} rows found). Pick the batch and first student below, or retake this page.',
-                })
+        for pg in up_manual:
+            manual_pages.append({
+                'upload_id': uid_up,
+                'page_id': pg['page_id'],
+                'name': pg['label'],
+                'row_count': len(pg.get('rs', [])),
+                'preview_url': pg.get('preview_url', ''),
+            })
+            page_status.append({
+                'upload_id': uid_up,
+                'page_id': pg['page_id'],
+                'name': pg['label'],
+                'ok': False,
+                'needs_manual': True,
+                'has_conflict': False,
+                'has_duplicate': False,
+                'stats': None,
+                'message': f'Could not match roll numbers automatically ({len(pg.get("rs", []))} rows found). Pick the batch and first student below, or retake this page.',
+            })
         ok_pages = [pg for pg in up['pages'] if not pg.get('needs_manual')]
         for pg in ok_pages:
-            for lbl, url in pg['previews']:
+            for lbl, url in pg.get('previews', []):
                 previews.append({'label': lbl, 'url': url})
-            raw.extend(pg['items'])
-            if not up_manual or len(ok_pages) > 0:
-                page_status.append({
-                    'upload_id': uid_up,
-                    'page_id': pg.get('page_id', ''),
-                    'name': pg['label'],
-                    'ok': True,
-                    'needs_manual': False,
-                    'message': pg['message'],
-                })
+            pg_items = pg.get('items', [])
+            for it in pg_items:
+                u = it['rec']['uid']
+                m = it['mark']
+                up_stat['raw_count'] += 1
+                if u in up_stat['marks']:
+                    up_stat['internal_dups'] += 1
+                up_stat['marks'].setdefault(u, set()).add(m)
+                sources_by_uid.setdefault(u, []).append({'upload_id': uid_up, 'file': up['name'], 'mark': m})
+                raw.append((uid_up, it))
+
+            # Compute per-upload unique breakdown after checking internal conflicts
+            up_p = up_a = up_c = up_ic = 0
+            for u, mset in up_stat['marks'].items():
+                if len(mset) > 1:
+                    up_ic += 1
+                    up_c += 1
+                else:
+                    only_m = next(iter(mset))
+                    if only_m == 'P':
+                        up_p += 1
+                    elif only_m == 'A':
+                        up_a += 1
+                    else:
+                        up_c += 1
+            up_stat['p'], up_stat['a'], up_stat['check'], up_stat['internal_conflicts'] = up_p, up_a, up_c, up_ic
+
+            parts = [f'{len(up_stat["marks"])} students: {up_p} P, {up_a} A']
+            if up_c:
+                parts.append(f'{up_c} to check')
+            if up_ic:
+                parts.append(f'{up_ic} disagree inside this file')
+            elif up_stat['internal_dups']:
+                parts.append(f'{up_stat["internal_dups"]} repeated inside this file')
+
+            page_status.append({
+                'upload_id': uid_up,
+                'page_id': pg.get('page_id', ''),
+                'name': pg['label'],
+                'ok': True,
+                'needs_manual': False,
+                'has_conflict': up_ic > 0,
+                'has_duplicate': up_stat['internal_dups'] > 0 and up_ic == 0,
+                'stats': {'unique': len(up_stat['marks']), 'P': up_p, 'A': up_a, 'CHECK': up_c, 'internal_conflicts': up_ic, 'internal_dups': up_stat['internal_dups']},
+                'message': ' — '.join(parts) + '.',
+            })
 
     if not raw and st.get('saved_rows'):
-        raw.extend(st['saved_rows'])
+        for it in st['saved_rows']:
+            raw.append(('saved', it))
 
+    # Cross-file overlap & conflict detection
+    overlaps = []
+    conflict_upload_ids = set()
+    dup_upload_ids = set()
+    up_ids = list(per_upload_marks.keys())
+    for i in range(len(up_ids)):
+        for j in range(i + 1, len(up_ids)):
+            ua, ub = up_ids[i], up_ids[j]
+            sa, sb = per_upload_marks[ua], per_upload_marks[ub]
+            shared = set(sa['marks'].keys()) & set(sb['marks'].keys())
+            if not shared:
+                continue
+            agree = disagree = 0
+            for u in shared:
+                ma, mb = sa['marks'][u], sb['marks'][u]
+                if len(ma) == 1 and len(mb) == 1 and ma == mb:
+                    agree += 1
+                else:
+                    disagree += 1
+            overlaps.append({
+                'a_id': ua, 'b_id': ub,
+                'a_name': sa['name'], 'b_name': sb['name'],
+                'a_p': sa['p'], 'a_a': sa['a'], 'a_check': sa['check'],
+                'b_p': sb['p'], 'b_a': sb['a'], 'b_check': sb['check'],
+                'shared': len(shared), 'agree': agree, 'disagree': disagree,
+            })
+            if disagree > 0:
+                conflict_upload_ids.add(ua)
+                conflict_upload_ids.add(ub)
+            else:
+                dup_upload_ids.add(ua)
+                dup_upload_ids.add(ub)
+
+    for ps in page_status:
+        uid_up = ps['upload_id']
+        if uid_up in conflict_upload_ids:
+            ps['has_conflict'] = True
+        elif uid_up in dup_upload_ids:
+            ps['has_duplicate'] = True
+
+    # Deduplicate rows & record every conflicting source cleanly
     by_uid, dedup, dups = {}, [], 0
     conflict_uids = set()
-    for it in raw:
+    for _, it in raw:
         uid = it['rec']['uid']
-        # Clone mutable fields so recomputing never mutates stored upload items
         cur = dict(it)
         if uid in by_uid:
             prev = by_uid[uid]
@@ -154,13 +664,25 @@ def _recompute(st):
                 dups += 1
                 continue
             prev['mark'] = None
-            prev['why'] = 'two pages disagree'
             conflict_uids.add(uid)
             continue
         by_uid[uid] = cur
         dedup.append(cur)
 
-    # Clear stale decisions for newly conflicted rows so nothing is pre-selected
+    # Also build exact human-readable conflict source summary per uid
+    conflict_details = {}
+    for uid in conflict_uids:
+        seen_pair = []
+        for s in sources_by_uid.get(uid, []):
+            lbl = s['mark'] if s['mark'] in ('P', 'A') else 'unclear'
+            pair = (s['file'], lbl)
+            if pair not in seen_pair:
+                seen_pair.append(pair)
+        conflict_details[uid] = ' vs '.join(f'{fn}: {lb}' for fn, lb in seen_pair)
+        if uid in by_uid:
+            by_uid[uid]['why'] = 'two pages disagree'
+
+    # Never pre-select anything for newly conflicted rows
     for cuid in conflict_uids:
         st['decisions'].pop(cuid, None)
 
@@ -173,7 +695,6 @@ def _recompute(st):
             final = st['decisions'].get(uid, it['mark'])
         items.append({**it, 'final': final})
 
-    # Also build tab roster hints for manual-match dropdowns
     manual_students = {}
     if master and manual_pages:
         for t in master['tabs']:
@@ -189,10 +710,10 @@ def _recompute(st):
     rows_json = []
     for i, it in enumerate(items):
         rec = it['rec']
-        crop = it.get('crop')
+        uid = rec['uid']
         rows_json.append({
             'id': i,
-            'uid': rec['uid'],
+            'uid': uid,
             'tab': rec['tab'],
             'sl': rec['sl'],
             'roll': rec['roll'],
@@ -200,44 +721,53 @@ def _recompute(st):
             'auto': it['mark'],
             'final': it['final'],
             'why': it['why'],
+            'conflict_detail': conflict_details.get(uid, ''),
             'file': it['file'],
             'group': 'check' if it['mark'] is None else ('absent' if it['mark'] == 'A' else 'present'),
-            'crop': _img_data_url(crop, 82) if crop is not None else '',
-            'zoom': _img_data_url(reports.zoom_checkbox_strip(crop), 84) if crop is not None else '',
+            'crop': it.get('crop_url', ''),
+            'zoom': it.get('zoom_url', ''),
         })
+
+    tabs_payload = [
+        {
+            'name': t,
+            'count': len(master['by_tab'][t]),
+            'sl_order': [
+                {'uid': f'{t}::{r}', 'sl': sl, 'row': r, 'roll': roll, 'name': nm}
+                for sl, (r, _, roll, nm) in sorted(master['by_tab'][t].items())
+            ],
+        }
+        for t in master['tabs']
+    ] if master else []
 
     return {
         'items': items,
         'errors': errors,
         'manual_pages': manual_pages,
         'payload': {
+            'workbook': st['book_name'],
+            'reviewer': st.get('reviewer', ''),
+            'exam_date': st.get('exam_date', ''),
+            'blank_as_check': bool(st.get('blank_as_check')),
             'pages': page_status,
             'previews': previews,
             'rows': rows_json,
             'duplicate_skipped': dups,
+            'conflict_count': len(conflict_uids),
+            'overlaps': overlaps,
             'missing_count': len(missing),
             'missing': [{'tab': r['tab'], 'sl': r['sl'], 'roll': r['roll'], 'name': r['name']} for r in missing[:200]],
             'has_errors': bool(errors),
             'has_manual': bool(manual_pages),
             'manual_pages': manual_pages,
             'manual_students': manual_students,
-            'tabs': [
-                {
-                    'name': t,
-                    'count': len(master['by_tab'][t]),
-                    'sl_order': [
-                        {'uid': f'{t}::{r}', 'sl': sl, 'row': r, 'roll': roll, 'name': nm}
-                        for sl, (r, _, roll, nm) in sorted(master['by_tab'][t].items())
-                    ],
-                }
-                for t in master['tabs']
-            ] if master else [],
+            'tabs': tabs_payload,
+            'phone_received': PHONE_RECEIVED,
         },
     }
 
 
 def _process_one_upload(data, safe_name, master, blank_as_check):
-    """Parse one uploaded image/PDF into an upload dict without mutating global state."""
     upload_id = uuid.uuid4().hex[:12]
     try:
         security.validate_scan_bytes(data, safe_name)
@@ -263,6 +793,10 @@ def _process_one_upload(data, safe_name, master, blank_as_check):
             }
         if dig is not None:
             dig_items, dig_previews = dig
+            enc_items = [
+                _encode_item(it['file'], it['rec'], it['mark'], it['why'], it.get('crop'))
+                for it in dig_items
+            ]
             return {
                 'id': upload_id,
                 'name': safe_name,
@@ -271,9 +805,9 @@ def _process_one_upload(data, safe_name, master, blank_as_check):
                     'page_id': uuid.uuid4().hex[:8],
                     'label': safe_name,
                     'needs_manual': False,
-                    'message': f'Read {len(dig_items)} rows across {len(dig_previews)} page(s).',
+                    'message': f'Read {len(enc_items)} rows across {len(dig_previews)} page(s).',
                     'previews': [(lbl, _img_data_url(im, 80)) for lbl, im in dig_previews],
-                    'items': dig_items,
+                    'items': enc_items,
                 }],
             }
 
@@ -294,7 +828,6 @@ def _process_one_upload(data, safe_name, master, blank_as_check):
         try:
             page, im, rs = tick.read_image(arr)
         except ValueError as e:
-            # Store as a failed entry so the user can remove/retake just this file
             return {
                 'id': upload_id,
                 'name': safe_name,
@@ -326,7 +859,14 @@ def _process_one_upload(data, safe_name, master, blank_as_check):
                 'label': p_label,
                 'needs_manual': True,
                 'im': im,
-                'rs': rs,
+                'rs': [
+                    {
+                        'mark': r['mark'], 'why': r['why'],
+                        'crop_url': _img_data_url(r['crop'], 82),
+                        'zoom_url': _img_data_url(reports.zoom_checkbox_strip(r['crop']), 84),
+                    }
+                    for r in rs
+                ],
                 'preview_url': _img_data_url(preview_im, 76),
                 'previews': [],
                 'items': [],
@@ -335,10 +875,7 @@ def _process_one_upload(data, safe_name, master, blank_as_check):
             continue
 
         rs_use = rs[:len(matched_recs)]
-        items = [
-            {'file': p_label, 'rec': rec, 'mark': r['mark'], 'why': r['why'], 'crop': r['crop']}
-            for rec, r in zip(matched_recs, rs_use)
-        ]
+        items = [_encode_item(p_label, rec, r['mark'], r['why'], r['crop']) for rec, r in zip(matched_recs, rs_use)]
         prev_url = _img_data_url(tick.label(im, rs_use, [r['roll'] for r in matched_recs]), 80)
         parsed_pages.append({
             'page_id': page_id,
@@ -375,10 +912,141 @@ def index():
 def get_state():
     _, st = _get_sid()
     if not st['master']:
-        return jsonify({'pages': [], 'previews': [], 'rows': [], 'duplicate_skipped': 0, 'missing_count': 0, 'missing': [], 'has_errors': False, 'has_manual': False, 'manual_pages': [], 'manual_students': {}, 'tabs': []})
-    return jsonify(_recompute(st)['payload'])
+        return jsonify({
+            'roster_loaded': False,
+            'autosave': _autosave_summary(),
+            'pages': [], 'previews': [], 'rows': [], 'duplicate_skipped': 0,
+            'missing_count': 0, 'missing': [], 'has_errors': False, 'has_manual': False,
+            'manual_pages': [], 'manual_students': {}, 'tabs': [], 'phone_received': PHONE_RECEIVED,
+        })
+    payload = _recompute(st)['payload']
+    payload['roster_loaded'] = True
+    payload['autosave'] = None
+    return jsonify(payload)
 
 
+@app.post('/api/autosave/resume')
+def autosave_resume():
+    if not _check_csrf():
+        return jsonify({'error': 'Session expired. Reload the page.'}), 403
+    _, st = _get_sid()
+    if not _restore_active_state(st):
+        return jsonify({'error': 'No saved session found.'}), 404
+    sanity = reports.check_workbook_sanity(st['book_bytes'], st['master'])
+    saved = reports.list_sessions(st['book_bytes'])
+    payload = _recompute(st)['payload']
+    payload['roster_loaded'] = True
+    payload['sanity'] = {
+        'duplicate_count': len(sanity['duplicate_rolls']),
+        'missing_names': len(sanity['missing_names']),
+        'prefilled': len(sanity['prefilled']),
+        'skipped_tabs': sanity['skipped_tabs'],
+    }
+    payload['saved_sessions'] = [
+        {'filename': fn, 'saved_at': d.get('saved_at', ''), 'count': len(d.get('decisions', {})), 'reviewer': d.get('reviewer', '')}
+        for fn, d in saved
+    ]
+    return jsonify(payload)
+
+
+@app.post('/api/autosave/decisions')
+def autosave_decisions():
+    if not _check_csrf():
+        return jsonify({'error': 'Session expired.'}), 403
+    _, st = _get_sid()
+    if not st['book_bytes']:
+        return jsonify({'ok': False})
+    body = request.get_json(silent=True) or {}
+    decs = body.get('decisions')
+    if isinstance(decs, dict):
+        for uid, val in decs.items():
+            if val in ('P', 'A'):
+                st['decisions'][str(uid)] = val
+            elif val is None:
+                st['decisions'].pop(str(uid), None)
+    if 'reviewer' in body:
+        st['reviewer'] = security.sanitize_text(body.get('reviewer', ''))
+    if 'exam_date' in body:
+        st['exam_date'] = security.sanitize_text(body.get('exam_date', ''), max_len=40)
+    if 'blank_as_check' in body:
+        st['blank_as_check'] = bool(body.get('blank_as_check'))
+    _persist_active_state(st, save_roster=False)
+    return jsonify({'ok': True})
+
+
+@app.post('/api/autosave/clear')
+def autosave_clear():
+    if not _check_csrf():
+        return jsonify({'error': 'Session expired.'}), 403
+    _, st = _get_sid()
+    st.update(_empty_state())
+    _clear_active_state()
+    return jsonify({'ok': True})
+
+
+# ── Secure opt-in Phone Upload routes ─────────────────────────────────────────
+@app.get('/phone/<token>')
+def phone_page(token):
+    if not _check_phone_token(token):
+        return 'Forbidden', 403
+    return render_template('phone.html', upload_url=f'/api/phone/{token}/upload')
+
+
+@app.post('/api/phone/<token>/upload')
+def phone_upload(token):
+    global PHONE_RECEIVED
+    if not _check_phone_token(token):
+        return jsonify({'error': 'Invalid or expired phone link.'}), 403
+    st = STORE.get(ACTIVE_SID) if ACTIVE_SID else None
+    if not st or not st.get('master'):
+        return jsonify({'error': 'Open Step 1 and upload a student list on your laptop first.'}), 400
+    f = request.files.get('scans')
+    if not f:
+        return jsonify({'error': 'No photo received.'}), 400
+    data = f.read()
+    safe_name = security.sanitize_filename(f.filename)
+    up = _process_one_upload(data, safe_name, st['master'], bool(st.get('blank_as_check')))
+    st['uploads'].append(up)
+    st['saved_rows'] = None
+    st['gs_preview'] = None
+    PHONE_RECEIVED += 1
+    _persist_active_state(st, save_roster=False)
+    _record_event('phone_upload', 'phone_uploads', f'Phone upload ({safe_name})')
+    if up['ok']:
+        msg = '; '.join(pg.get('message', 'Received') for pg in up['pages'])
+        return jsonify({'ok': True, 'message': msg})
+    return jsonify({'ok': False, 'message': up.get('message', 'Could not read photo.')})
+
+
+@app.get('/api/phone/info')
+def phone_info():
+    if not PHONE_MODE:
+        return jsonify({'enabled': False, 'received_count': 0})
+    ip = _lan_ip()
+    return jsonify({
+        'enabled': True,
+        'lan_ip': ip,
+        'port': RUNTIME_PORT,
+        'url': f'http://{ip}:{RUNTIME_PORT}/phone/{PHONE_TOKEN}',
+        'received_count': PHONE_RECEIVED,
+    })
+
+
+@app.post('/api/phone/rotate')
+def phone_rotate():
+    global PHONE_TOKEN
+    if not _check_csrf():
+        return jsonify({'error': 'Session expired.'}), 403
+    PHONE_TOKEN = secrets.token_urlsafe(16)
+    ip = _lan_ip()
+    return jsonify({
+        'enabled': PHONE_MODE,
+        'url': f'http://{ip}:{RUNTIME_PORT}/phone/{PHONE_TOKEN}' if PHONE_MODE else '',
+        'received_count': PHONE_RECEIVED,
+    })
+
+
+# ── Coordinator API routes ────────────────────────────────────────────────────
 @app.post('/api/roster')
 def upload_roster():
     if not _check_csrf():
@@ -405,6 +1073,8 @@ def upload_roster():
     st['saved_rows'] = None
     st['decisions'] = {}
     st['gs_preview'] = None
+    _persist_active_state(st, save_roster=True)
+    _record_event('roster_upload', 'roster_uploads', f'{len(master["tabs"])} batch(es), {len(master["records"])} students')
     return jsonify({
         'workbook': safe_name,
         'total': len(master['records']),
@@ -426,7 +1096,7 @@ def upload_roster():
 def printable_pdf(tab):
     _, st = _get_sid()
     if not st['master'] or tab not in st['master']['by_tab']:
-        return jsonify({'error': 'Upload a roster first.'}), 400
+        return jsonify({'error': 'Upload a student list first.'}), 400
     paper = request.args.get('paper', 'A4')
     if paper not in tick.PAPERS:
         paper = 'A4'
@@ -439,7 +1109,7 @@ def printable_pdf(tab):
 def printable_all_zip():
     _, st = _get_sid()
     if not st['master']:
-        return jsonify({'error': 'Upload a roster first.'}), 400
+        return jsonify({'error': 'Upload a student list first.'}), 400
     paper = request.args.get('paper', 'A4')
     if paper not in tick.PAPERS:
         paper = 'A4'
@@ -459,11 +1129,12 @@ def upload_scans():
         return jsonify({'error': 'Session expired. Reload the page and try again.'}), 403
     _, st = _get_sid()
     if not st['master']:
-        return jsonify({'error': 'Upload the roster workbook in Step 1 first.'}), 400
+        return jsonify({'error': 'Upload the student list in Step 1 first.'}), 400
     files = request.files.getlist('scans')
     if not files:
         return jsonify({'error': 'Choose at least one photo or PDF.'}), 400
     blank_as_check = request.form.get('blank_as_check') == '1'
+    st['blank_as_check'] = blank_as_check
     append = request.form.get('append') == '1'
     defer_state = request.form.get('defer_state') == '1'
     replace_id = request.form.get('replace_id', '').strip()
@@ -492,9 +1163,16 @@ def upload_scans():
         added.append({'id': up['id'], 'name': up['name'], 'ok': up['ok']})
 
     st['gs_preview'] = None
+    _persist_active_state(st, save_roster=False)
+    for a in added:
+        _record_event('scan_upload', 'scan_files' if a['ok'] else 'scan_errors', f"{a['name']} ({'ok' if a['ok'] else 'error'})")
     if defer_state:
         return jsonify({'added': added})
     payload = _recompute(st)['payload']
+    if payload['conflict_count']:
+        _record_event('conflict_detected', 'conflicts_caught', f"{payload['conflict_count']} conflicting student(s)", payload['conflict_count'])
+    if payload['duplicate_skipped']:
+        _record_event('duplicate_detected', 'duplicates_caught', f"{payload['duplicate_skipped']} duplicate row(s)", payload['duplicate_skipped'])
     payload['added'] = added
     return jsonify(payload)
 
@@ -505,7 +1183,7 @@ def match_page():
         return jsonify({'error': 'Session expired. Reload the page and try again.'}), 403
     _, st = _get_sid()
     if not st['master']:
-        return jsonify({'error': 'Upload a roster first.'}), 400
+        return jsonify({'error': 'Upload a student list first.'}), 400
     body = request.get_json(silent=True) or {}
     upload_id = str(body.get('upload_id', ''))
     page_id = str(body.get('page_id', ''))
@@ -533,15 +1211,26 @@ def match_page():
     rs_use = rs[:len(matched_recs)]
     note = f'{tab} (selected manually)'
     pg['items'] = [
-        {'file': pg['label'], 'rec': rec, 'mark': r['mark'], 'why': r['why'], 'crop': r['crop']}
+        {
+            'file': pg['label'], 'rec': rec, 'mark': r['mark'], 'why': r['why'],
+            'crop_url': r.get('crop_url', ''), 'zoom_url': r.get('zoom_url', ''),
+        }
         for rec, r in zip(matched_recs, rs_use)
     ]
-    pg['previews'] = [(f'{pg["label"]} — {note}', _img_data_url(tick.label(pg['im'], rs_use, [r['roll'] for r in matched_recs]), 80))]
+    im_arr = pg.get('im')
+    if im_arr is not None:
+        # Build lightweight preview with labeled row rolls
+        stub_rs = [{'p': (0, 0), 'a': (0, 0), 'size': 16}] * len(rs_use)
+        prev_url = _img_data_url(im_arr, 80)
+        pg['previews'] = [(f'{pg["label"]} — {note}', prev_url)]
+    else:
+        pg['previews'] = [(f'{pg["label"]} — {note}', pg.get('preview_url', ''))]
     pg['message'] = f'Read {len(rs_use)} rows ({note}).'
     pg['needs_manual'] = False
     pg.pop('im', None)
     pg.pop('rs', None)
     st['gs_preview'] = None
+    _persist_active_state(st, save_roster=False)
     return jsonify(_recompute(st)['payload'])
 
 
@@ -555,6 +1244,7 @@ def delete_scan(upload_id):
     if len(st['uploads']) == before:
         return jsonify({'error': 'File not found.'}), 404
     st['gs_preview'] = None
+    _persist_active_state(st, save_roster=False)
     return jsonify(_recompute(st)['payload'])
 
 
@@ -567,13 +1257,14 @@ def clear_scans():
     st['saved_rows'] = None
     st['decisions'] = {}
     st['gs_preview'] = None
+    _persist_active_state(st, save_roster=False)
     return jsonify(_recompute(st)['payload'])
 
 
 @app.get('/api/history')
 def get_history():
     """Read-only list of past saved runs from runs/ (newest first, no file paths exposed)."""
-    runs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'runs')
+    runs_dir = os.path.join(ROOT_DIR, 'runs')
     entries = []
     if os.path.isdir(runs_dir):
         for fn in sorted(os.listdir(runs_dir), reverse=True):
@@ -620,13 +1311,14 @@ def save_current_session():
         return jsonify({'error': 'Session expired. Reload the page and try again.'}), 403
     _, st = _get_sid()
     if not st['book_bytes']:
-        return jsonify({'error': 'Upload a roster first.'}), 400
+        return jsonify({'error': 'Upload a student list first.'}), 400
     body = request.get_json(silent=True) or {}
     reviewer = security.sanitize_text(body.get('reviewer', ''))
     decisions = body.get('decisions') or {}
     comp = _recompute(st)
     if not comp['items']:
         return jsonify({'error': 'Nothing to save yet.'}), 400
+    st['reviewer'] = reviewer
     final_items = []
     for it in comp['items']:
         uid = it['rec']['uid']
@@ -637,6 +1329,8 @@ def save_current_session():
             mark = None
         final_items.append({**it, 'final': mark})
     fn = reports.save_session(st['book_bytes'], st['book_name'], reviewer, final_items)
+    _persist_active_state(st, save_roster=False)
+    _record_event('session_save', 'sessions_saved', f'{len(final_items)} rows saved')
     saved = reports.list_sessions(st['book_bytes'])
     return jsonify({
         'saved_file': fn,
@@ -653,17 +1347,19 @@ def load_saved_session():
         return jsonify({'error': 'Session expired. Reload the page and try again.'}), 403
     _, st = _get_sid()
     if not st['book_bytes'] or not st['master']:
-        return jsonify({'error': 'Upload the matching roster workbook first.'}), 400
+        return jsonify({'error': 'Upload the matching student list first.'}), 400
     body = request.get_json(silent=True) or {}
     req_fn = os.path.basename(str(body.get('filename', '')))
     matches = dict(reports.list_sessions(st['book_bytes']))
     if req_fn not in matches:
-        return jsonify({'error': 'Saved session not found for this workbook.'}), 404
+        return jsonify({'error': 'Saved session not found for this student list.'}), 404
     data_s = matches[req_fn]
     saved_map = data_s.get('decisions') or {}
     for uid, d in saved_map.items():
         if d.get('final') in ('P', 'A'):
             st['decisions'][uid] = d['final']
+    if data_s.get('reviewer'):
+        st['reviewer'] = data_s['reviewer']
 
     if not st['uploads']:
         rec_by_uid = {rec['uid']: rec for rec in st['master']['records']}
@@ -673,12 +1369,13 @@ def load_saved_session():
                 'rec': rec_by_uid[uid],
                 'mark': d.get('final') if d.get('final') in ('P', 'A') else None,
                 'why': d.get('why', 'saved'),
-                'crop': None,
+                'crop_url': '', 'zoom_url': '',
             }
             for uid, d in saved_map.items()
             if uid in rec_by_uid
         ]
     st['gs_preview'] = None
+    _persist_active_state(st, save_roster=False)
     payload = _recompute(st)['payload']
     payload['loaded_count'] = len(saved_map)
     payload['loaded_reviewer'] = data_s.get('reviewer', '')
@@ -687,7 +1384,7 @@ def load_saved_session():
 
 def _validate_and_finalize(st, payload):
     if not st['book_bytes']:
-        return None, (jsonify({'error': 'Upload a roster first.'}), 400)
+        return None, (jsonify({'error': 'Upload a student list first.'}), 400)
     comp = _recompute(st)
     if not comp['items']:
         return None, (jsonify({'error': 'Nothing to export yet.'}), 400)
@@ -699,6 +1396,7 @@ def _validate_and_finalize(st, payload):
     if comp['errors'] or comp['manual_pages']:
         return None, (jsonify({'error': 'Fix or remove unreadable/unmatched pages before exporting.'}), 400)
 
+    st['reviewer'] = reviewer
     final_items, overrides = [], []
     tab_summaries = {}
     for it in comp['items']:
@@ -713,12 +1411,8 @@ def _validate_and_finalize(st, payload):
         tab_summaries[t][mark] += 1
         if mark != it['mark']:
             overrides.append({
-                'tab': t,
-                'sl': it['rec']['sl'],
-                'roll': it['rec']['roll'],
-                'name': it['rec']['name'],
-                'auto': it['mark'] or 'CHECK',
-                'final': mark,
+                'tab': t, 'sl': it['rec']['sl'], 'roll': it['rec']['roll'],
+                'name': it['rec']['name'], 'auto': it['mark'] or 'CHECK', 'final': mark,
             })
     return (comp['items'], final_items, tab_summaries, overrides, reviewer, decisions), None
 
@@ -738,9 +1432,8 @@ def gs_preview():
         return jsonify({'error': 'Session expired. Reload the page.'}), 403
     _, st = _get_sid()
     sheet_url = request.form.get('sheet_url', '').strip()
-    decisions_raw = request.form.get('decisions', '{}')
     try:
-        decisions = json.loads(decisions_raw)
+        decisions = json.loads(request.form.get('decisions', '{}'))
     except ValueError:
         decisions = {}
     payload = {
@@ -770,9 +1463,8 @@ def gs_sync():
         return jsonify({'error': 'Session expired. Reload the page.'}), 403
     _, st = _get_sid()
     sheet_url = request.form.get('sheet_url', '').strip()
-    decisions_raw = request.form.get('decisions', '{}')
     try:
-        decisions = json.loads(decisions_raw)
+        decisions = json.loads(request.form.get('decisions', '{}'))
     except ValueError:
         decisions = {}
     payload = {
@@ -796,6 +1488,7 @@ def gs_sync():
         rep = tick.sync_google_sheet(sheet_id, creds, _build_tab_results(tab_summaries, final_items))
         jp, _ = tick.save_audit_log(reviewer, st['book_name'], tab_summaries, overrides, target='google_sheet')
         st['gs_preview'] = None
+        _record_event('gs_sync', 'gs_syncs', f'{len(final_items)} rows synced')
     except Exception as e:
         return jsonify({'error': f'Google Sheets update failed ({type(e).__name__}): {e}'}), 400
     return jsonify({'report': rep, 'audit_log': os.path.basename(jp)})
@@ -812,14 +1505,18 @@ def export_file():
     if err:
         return err
     _, final_items, tab_summaries, overrides, reviewer, _ = res
+    _persist_active_state(st, save_roster=False)
 
     if fmt == 'csv':
+        _record_event('export_csv', 'exports_csv', f'{len(final_items)} rows')
         data = reports.build_absentee_csv(final_items, tab_summaries)
         return send_file(io.BytesIO(data), mimetype='text/csv', as_attachment=True, download_name='absentees_summary.csv')
     if fmt == 'pdf':
+        _record_event('export_pdf', 'exports_pdf', f'{len(final_items)} rows')
         data = reports.build_summary_pdf(st['book_name'], reviewer, tab_summaries, final_items)
         return send_file(io.BytesIO(data), mimetype='application/pdf', as_attachment=True, download_name='attendance_summary.pdf')
 
+    _record_event('export_xlsx', 'exports_xlsx', f'{len(final_items)} rows, {len(overrides)} changed')
     tick.save_audit_log(reviewer, st['book_name'], tab_summaries, overrides, target='xlsx')
     filled = tick.export_master(io.BytesIO(st['book_bytes']), final_items)
     return send_file(
@@ -830,6 +1527,91 @@ def export_file():
     )
 
 
+# ── Private Admin Stats Portal (/admin, localhost-only + optional password) ───
+@app.get('/admin')
+def admin_portal():
+    _, _ = _get_sid()
+    if not _is_admin_authed():
+        return render_template('admin.html', csrf=session['csrf'], locked=True, error='', stats=None)
+    return render_template('admin.html', csrf=session['csrf'], locked=False, error='', stats=_build_admin_stats())
+
+
+@app.post('/admin/login')
+def admin_login():
+    global ADMIN_FAILS, ADMIN_LOCK_UNTIL
+    import time as _t
+    _, _ = _get_sid()
+    expected = _configured_admin_password()
+    if not expected:
+        return render_template('admin.html', csrf=session['csrf'], locked=False, error='', stats=_build_admin_stats())
+    now = _t.time()
+    if now < ADMIN_LOCK_UNTIL:
+        wait_s = int(ADMIN_LOCK_UNTIL - now)
+        return render_template('admin.html', csrf=session['csrf'], locked=True, error=f'Too many failed attempts. Wait {wait_s} seconds.', stats=None), 429
+    pw = request.form.get('password', '')
+    if security.verify_password(pw, expected):
+        ADMIN_FAILS = 0
+        session['admin_ok'] = True
+        return render_template('admin.html', csrf=session['csrf'], locked=False, error='', stats=_build_admin_stats())
+    ADMIN_FAILS += 1
+    if ADMIN_FAILS >= security.MAX_AUTH_ATTEMPTS:
+        ADMIN_LOCK_UNTIL = now + security.AUTH_LOCKOUT_SECONDS
+        ADMIN_FAILS = 0
+        return render_template('admin.html', csrf=session['csrf'], locked=True, error='Locked for 5 minutes after repeated failed attempts.', stats=None), 429
+    left = security.MAX_AUTH_ATTEMPTS - ADMIN_FAILS
+    return render_template('admin.html', csrf=session['csrf'], locked=True, error=f'Incorrect password. {left} attempt(s) left.', stats=None), 401
+
+
+@app.post('/admin/logout')
+def admin_logout():
+    session.pop('admin_ok', None)
+    return jsonify({'ok': True})
+
+
+@app.get('/api/admin/stats')
+def admin_stats_api():
+    if not _is_admin_authed():
+        return jsonify({'error': 'Admin sign-in required.'}), 401
+    return jsonify(_build_admin_stats())
+
+
+@app.post('/api/admin/reset-metrics')
+def admin_reset_metrics():
+    if not _check_csrf():
+        return jsonify({'error': 'Session expired.'}), 403
+    if not _is_admin_authed():
+        return jsonify({'error': 'Admin sign-in required.'}), 401
+    _save_metrics(_default_metrics())
+    return jsonify(_build_admin_stats())
+
+
+@app.get('/admin/export.csv')
+def admin_export_csv():
+    if not _is_admin_authed():
+        return jsonify({'error': 'Admin sign-in required.'}), 401
+    import csv as _csv
+    stats = _build_admin_stats()
+    out = io.StringIO()
+    wr = _csv.writer(out)
+    wr.writerow(['Timestamp', 'Student list', 'Reviewer', 'Target', 'Batches', 'Present', 'Absent', 'Overrides'])
+    for r in stats['audit_runs']:
+        wr.writerow([
+            security.csv_safe(r['timestamp']),
+            security.csv_safe(r['workbook']),
+            security.csv_safe(r['reviewer']),
+            security.csv_safe(r['target']),
+            r['batches'], r['P'], r['A'], r['overrides'],
+        ])
+    return send_file(
+        io.BytesIO(out.getvalue().encode('utf-8')),
+        mimetype='text/csv',
+        as_attachment=True,
+        download_name='admin_usage_stats.csv',
+    )
+
+
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', '5050'))
-    app.run(host='127.0.0.1', port=port, debug=False)
+    bind_host = '0.0.0.0' if PHONE_MODE else '127.0.0.1'
+    if PHONE_MODE:
+        print(f'Private phone upload link: http://{_lan_ip()}:{RUNTIME_PORT}/phone/{PHONE_TOKEN}', flush=True)
+    app.run(host=bind_host, port=RUNTIME_PORT, debug=False)

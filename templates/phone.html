@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Tickline — Send photos</title>
+<style>
+  :root {
+    --bg: #F6F7F9; --surface: #FFFFFF; --border: #DDE1E7;
+    --text: #14161A; --text-2: #525866;
+    --accent: #1D4ED8; --accent-fg: #FFFFFF;
+    --ok: #166534; --ok-bg: #ECFDF3; --ok-border: #ABEFC6;
+    --bad: #991B1B; --bad-bg: #FEF2F2; --bad-border: #FECACA;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111315; --surface: #1A1D21; --border: #2C3138;
+      --text: #E8EAED; --text-2: #A8AFB8;
+      --accent: #7AA7FF; --accent-fg: #0B1220;
+      --ok: #5FD397; --ok-bg: #13291E; --ok-border: #24533B;
+      --bad: #FF8585; --bad-bg: #2D1719; --bad-border: #5C282B;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px 16px 40px;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px; line-height: 1.5;
+  }
+  .card {
+    max-width: 460px; margin: 0 auto; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 8px; padding: 20px;
+  }
+  h1 { font-size: 1.35rem; margin: 0 0 6px; }
+  p { margin: 0 0 16px; color: var(--text-2); font-size: 0.96rem; }
+  .btn {
+    display: flex; align-items: center; justify-content: center; width: 100%;
+    min-height: 56px; border-radius: 8px; font-size: 1.05rem; font-weight: 600;
+    cursor: pointer; text-align: center; margin-bottom: 12px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+  .status-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .st-item { padding: 10px 12px; border-radius: 8px; font-size: 0.94rem; border: 1px solid var(--border); }
+  .st-ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+  .st-err { background: var(--bad-bg); border-color: var(--bad-border); color: var(--bad); }
+  .note { margin-top: 16px; font-size: 0.85rem; color: var(--text-2); }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>Tickline &middot; Send photos</h1>
+    <p>Keep the page flat in even light with all four corner squares in view. Photos go straight to your laptop over local Wi-Fi.</p>
+
+    <label class="btn btn-primary" for="cam-in">Take photo
+      <input id="cam-in" type="file" accept="image/*" capture="environment" class="sr-only" />
+    </label>
+    <label class="btn" for="pick-in">Choose photos or PDF
+      <input id="pick-in" type="file" accept="image/*,.pdf" multiple class="sr-only" />
+    </label>
+
+    <div id="status" class="status-list"></div>
+    <p class="note">This link is upload-only. It never shows student names, roll numbers, or attendance results.</p>
+  </main>
+
+<script>
+(() => {
+  const UPLOAD_URL = {{ upload_url | tojson }};
+  const statusEl = document.getElementById('status');
+
+  function addStatus(text, ok) {
+    const d = document.createElement('div');
+    d.className = 'st-item ' + (ok ? 'st-ok' : 'st-err');
+    d.textContent = text;
+    statusEl.prepend(d);
+  }
+
+  async function sendFiles(files) {
+    for (const f of files) {
+      const pending = document.createElement('div');
+      pending.className = 'st-item';
+      pending.textContent = 'Sending ' + f.name + '...';
+      statusEl.prepend(pending);
+      const fd = new FormData();
+      fd.append('scans', f);
+      try {
+        const res = await fetch(UPLOAD_URL, { method: 'POST', body: fd });
+        const data = await res.json();
+        pending.remove();
+        if (!res.ok) addStatus(f.name + ': ' + (data.error || 'Upload failed'), false);
+        else addStatus(f.name + ': ' + (data.message || 'Sent to laptop'), !!data.ok);
+      } catch {
+        pending.remove();
+        addStatus(f.name + ': Could not reach laptop. Check Wi-Fi.', false);
+      }
+    }
+  }
+
+  document.getElementById('cam-in').addEventListener('change', e => {
+    if (e.target.files.length) sendFiles(Array.from(e.target.files));
+    e.target.value = '';
+  });
+  document.getElementById('pick-in').addEventListener('change', e => {
+    if (e.target.files.length) sendFiles(Array.from(e.target.files));
+    e.target.value = '';
+  });
+})();
+</script>
+</body>
+</html>

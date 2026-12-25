@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="csrf-token" content="{{ csrf }}" />
+<title>Admin — Tickline</title>
+<link rel="stylesheet" href="/static/style.css" />
+<style>
+  .adm-note {
+    font-size: 0.85rem; color: var(--text-2);
+    border-top: 1px solid var(--border); padding-top: 12px; margin-top: 28px;
+  }
+  .adm-grid-2 { display: grid; grid-template-columns: 1.5fr 1fr; gap: 28px; margin-top: 24px; }
+  .bar-chart {
+    display: grid; grid-template-columns: repeat(14, 1fr); gap: 6px;
+    align-items: end; height: 140px; padding: 14px 10px 8px;
+    border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
+  }
+  .bar-col { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+  .bar-val { font-size: 0.7rem; color: var(--text-2); font-variant-numeric: tabular-nums; min-height: 14px; }
+  .bar-rect { width: 100%; max-width: 24px; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; }
+  .bar-rect.empty { background: var(--border); }
+  .bar-lbl { font-size: 0.65rem; color: var(--text-2); white-space: nowrap; }
+  .tgt-list { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+  .tgt-row { padding: 11px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 5px; }
+  .tgt-row:last-child { border-bottom: 0; }
+  .tgt-top { display: flex; justify-content: space-between; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+  .tgt-track { height: 4px; background: var(--border); border-radius: 999px; overflow: hidden; }
+  .tgt-fill { height: 100%; background: var(--accent); }
+  .sec-stats {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 0;
+    border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden;
+    margin-top: 12px;
+  }
+  .sec-stat { padding: 12px 16px; border-right: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  .sec-stat:last-child { border-right: 0; }
+  .sec-stat-lbl { font-size: 0.8rem; color: var(--text-2); }
+  .sec-stat-val { font-size: 1.15rem; font-weight: 600; margin-top: 2px; }
+  .login-box { max-width: 380px; margin: 56px auto; }
+  @media (max-width: 760px) {
+    .adm-grid-2 { grid-template-columns: 1fr; }
+    .sec-stats { grid-template-columns: repeat(2, 1fr); }
+    .sec-stat:nth-child(2) { border-right: 0; }
+    .sec-stat:nth-child(1), .sec-stat:nth-child(2) { border-bottom: 1px solid var(--border); }
+    .bar-lbl { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="hdr">
+  <div class="hdr-inner">
+    <a href="/admin" class="brand">
+      <svg class="brand-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="4"/>
+        <polyline points="8.5 12.5 11 15 16 9.5"/>
+      </svg>
+      <span>Tickline &middot; Admin</span>
+    </a>
+    <div class="hdr-actions">
+      <a href="/" class="btn-ghost">Open app</a>
+      {% if not locked and stats and stats.password_protected %}
+        <button type="button" class="btn-ghost" id="btn-logout">Sign out</button>
+      {% endif %}
+      <span class="hdr-sep" aria-hidden="true"></span>
+      <button type="button" class="btn-ghost btn-theme" id="btn-theme" aria-label="Toggle theme">
+        <span id="theme-label">Theme</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+{% if locked %}
+  <div class="login-box">
+    <h1 class="step-h">Admin sign in</h1>
+    <p class="muted">Enter your <code>ADMIN_PASSWORD</code> to view usage stats.</p>
+    <form method="post" action="/admin/login">
+      <label class="field-lbl" for="pw">Password</label>
+      <input type="password" id="pw" name="password" class="txt-in" autofocus required />
+      {% if error %}<div class="msg-slot msg-err">{{ error }}</div>{% endif %}
+      <div class="inline-row" style="margin-top:14px;">
+        <button type="submit" class="btn-primary">Sign in</button>
+      </div>
+    </form>
+  </div>
+{% else %}
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:12px;">
+    <div>
+      <h1 class="step-h">Project stats</h1>
+      <p class="muted" style="margin:0;">Local usage metrics from this server. No student names or roll numbers are shown.</p>
+    </div>
+    <div class="inline-row" style="margin:0;">
+      <a href="/admin/export.csv" class="btn-secondary btn-sm">Export stats CSV</a>
+      <button type="button" class="btn-secondary btn-sm" id="btn-refresh">Refresh</button>
+      <button type="button" class="btn-secondary btn-sm btn-danger" id="btn-reset">Reset counters</button>
+    </div>
+  </div>
+
+  <!-- Primary KPIs -->
+  <div class="kpi-grid">
+    <div class="kpi"><div class="muted">Total exports</div><div class="kpi-val">{{ stats.counts.total_exports }}</div></div>
+    <div class="kpi"><div class="muted">Students checked</div><div class="kpi-val">{{ stats.counts.students_checked }}</div></div>
+    <div class="kpi"><div class="muted">Reviewers (unique)</div><div class="kpi-val">{{ stats.counts.unique_reviewers }}</div></div>
+    <div class="kpi"><div class="muted">Override rate</div><div class="kpi-val">{{ stats.counts.override_rate }}%</div></div>
+  </div>
+
+  <!-- Secondary metrics -->
+  <div class="sec-stats">
+    <div class="sec-stat"><div class="sec-stat-lbl">Present / Absent</div><div class="sec-stat-val">{{ stats.counts.present_total }} P / {{ stats.counts.absent_total }} A</div></div>
+    <div class="sec-stat"><div class="sec-stat-lbl">Scans read (errors)</div><div class="sec-stat-val">{{ stats.counts.scan_files }} ({{ stats.counts.scan_errors }})</div></div>
+    <div class="sec-stat"><div class="sec-stat-lbl">Conflicts caught</div><div class="sec-stat-val">{{ stats.counts.conflicts_caught }}</div></div>
+    <div class="sec-stat"><div class="sec-stat-lbl">Phone uploads</div><div class="sec-stat-val">{{ stats.counts.phone_uploads }}</div></div>
+  </div>
+
+  <div class="adm-grid-2">
+    <div>
+      <h2 class="sub-h" style="margin-top:0;">Activity — last 14 days</h2>
+      {% set max_ev = (stats.chart_14d | map(attribute='events') | list | max) or 1 %}
+      <div class="bar-chart" aria-label="Daily activity chart">
+        {% for d in stats.chart_14d %}
+          {% set val = d.events if d.events > 0 else d.runs %}
+          {% set pct = (val * 100 / max_ev) | round | int if max_ev > 0 else 0 %}
+          <div class="bar-col" title="{{ d.label }}: {{ d.runs }} export(s), {{ d.events }} action(s)">
+            <div class="bar-val">{{ val if val > 0 else '' }}</div>
+            <div class="bar-rect {% if val == 0 %}empty{% endif %}" style="height:{{ pct if pct > 4 else (4 if val > 0 else 2) }}%;"></div>
+            <div class="bar-lbl">{{ d.day[8:10] }}</div>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div>
+      <h2 class="sub-h" style="margin-top:0;">Exports by format</h2>
+      {% set t_max = [stats.targets.xlsx or 0, stats.targets.csv or 0, stats.targets.pdf or 0, stats.targets.google_sheet or 0, 1] | max %}
+      <div class="tgt-list">
+        {% for label, key in [('Excel (.xlsx)', 'xlsx'), ('Absentee (.csv)', 'csv'), ('Summary (.pdf)', 'pdf'), ('Google Sheet', 'google_sheet')] %}
+          {% set cnt = stats.targets[key] or 0 %}
+          <div class="tgt-row">
+            <div class="tgt-top"><span>{{ label }}</span><strong>{{ cnt }}</strong></div>
+            <div class="tgt-track"><div class="tgt-fill" style="width:{{ (cnt * 100 / t_max) | round | int }}%;"></div></div>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+
+  <h2 class="sub-h">Completed attendance exports ({{ stats.audit_runs | length }})</h2>
+  <div class="table-scroll">
+    {% if stats.audit_runs %}
+    <table class="data-tbl">
+      <thead><tr><th>Date</th><th>Student list</th><th>Reviewer</th><th>Target</th><th>Batches</th><th>Present</th><th>Absent</th><th>Changed</th></tr></thead>
+      <tbody>
+        {% for r in stats.audit_runs %}
+        <tr>
+          <td>{{ r.timestamp }}</td>
+          <td>{{ r.workbook }}</td>
+          <td>{{ r.reviewer }}</td>
+          <td>{{ r.target }}</td>
+          <td>{{ r.batches }}</td>
+          <td>{{ r.P }}</td>
+          <td>{{ r.A }}</td>
+          <td>{{ r.overrides }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+      <p class="muted">No completed exports logged yet.</p>
+    {% endif %}
+  </div>
+
+  <h2 class="sub-h">Recent activity</h2>
+  <div class="table-scroll">
+    {% if stats.recent_events %}
+    <table class="data-tbl">
+      <thead><tr><th>Time</th><th>Action</th><th>Details</th></tr></thead>
+      <tbody>
+        {% for e in stats.recent_events %}
+        <tr>
+          <td>{{ e.time | replace('T', ' ') }}</td>
+          <td>{{ e.event | replace('_', ' ') }}</td>
+          <td>{{ e.detail }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+      <p class="muted">No live events recorded yet. Actions from here on appear automatically.</p>
+    {% endif %}
+  </div>
+
+  <p class="adm-note">
+    Running on this computer only (<code>127.0.0.1</code>) — it counts usage on this server, not downloads on other laptops.
+    {% if not stats.password_protected %}
+      To password-protect this page before hosting online, set <code>ADMIN_PASSWORD</code> in your environment.
+    {% endif %}
+    Active in-memory sessions: {{ stats.active_sessions }} &middot; Saved sessions: {{ stats.counts.saved_sessions }} &middot; Phone mode: {{ 'on' if stats.phone_mode else 'off' }}.
+  </p>
+{% endif %}
+</main>
+
+<script>
+(() => {
+  const CSRF = document.querySelector('meta[name="csrf-token"]').content;
+  const btnTheme = document.getElementById('btn-theme');
+  const lblTheme = document.getElementById('theme-label');
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  function isDark() {
+    const a = document.documentElement.getAttribute('data-theme');
+    return a === 'dark' || (!a && mq.matches);
+  }
+  function applyTheme(t) {
+    if (t === 'dark' || t === 'light') {
+      document.documentElement.setAttribute('data-theme', t);
+      localStorage.setItem('la_theme', t);
+    } else document.documentElement.removeAttribute('data-theme');
+    lblTheme.textContent = isDark() ? 'Light' : 'Dark';
+  }
+  applyTheme(localStorage.getItem('la_theme') || '');
+  btnTheme.addEventListener('click', () => applyTheme(isDark() ? 'light' : 'dark'));
+
+  document.getElementById('btn-refresh')?.addEventListener('click', () => location.reload());
+  document.getElementById('btn-reset')?.addEventListener('click', async () => {
+    if (!confirm('Reset live event counters? Past completed export history in runs/ will not be deleted.')) return;
+    const r = await fetch('/api/admin/reset-metrics', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
+    if (r.ok) location.reload();
+  });
+  document.getElementById('btn-logout')?.addEventListener('click', async () => {
+    await fetch('/admin/logout', { method: 'POST' });
+    location.reload();
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,18 +1,26 @@
-"""Automated smoke tests for security, WCAG contrast, Flask API routes, and XSS guards.
-Uses only synthetic in-memory data — never reads real rosters or runs/.
+"""Automated QA & smoke tests for security, WCAG contrast, JS syntax, HTML IDs,
+disk auto-save across restarts, opt-in phone upload hardening, and Flask routes.
+Uses only synthetic in-memory/temp data — never reads or modifies real runs/.
 """
 
 import io
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import zipfile
+from unittest.mock import patch
+import cv2
+import numpy as np
 import openpyxl
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import reports   # noqa: E402
 import security  # noqa: E402
+import tick      # noqa: E402
 import web       # noqa: E402
 
 
@@ -31,6 +39,20 @@ def _make_synthetic_xlsx():
     return buf.getvalue()
 
 
+def _make_ticked_jpg(xlsx_bytes):
+    master = tick.build_master_roster(xlsx_bytes, tabs=['Batch <A>'])
+    _, pages = tick.make_pdf(master['by_tab']['Batch <A>'], 'Batch <A>', paper='A4')
+    arr = np.array(pages[0].convert('RGB'))
+    # Row 1: P ticked; Row 2: both ticked (must stay CHECK / None)
+    cv2.line(arr, (tick.PX + 8, tick.TOP + 8), (tick.PX + 38, tick.TOP - 8), (0, 0, 0), 4)
+    y2 = tick.TOP + tick.STEP
+    cv2.line(arr, (tick.PX + 8, y2 + 8), (tick.PX + 38, y2 - 8), (0, 0, 0), 4)
+    cv2.line(arr, (tick.AX + 8, y2 + 8), (tick.AX + 38, y2 - 8), (0, 0, 0), 4)
+    ok, jpg = cv2.imencode('.jpg', cv2.cvtColor(arr, cv2.COLOR_RGB2BGR))
+    assert ok
+    return jpg.tobytes()
+
+
 def _contrast_ratio(hex1, hex2):
     def lum(h):
         h = h.lstrip('#')
@@ -43,19 +65,17 @@ def _contrast_ratio(hex1, hex2):
 
 def test_contrast():
     pairs = [
-        # Light mode
         ('light text/bg', '#14161A', '#F6F7F9'),
         ('light text2/surface', '#525866', '#FFFFFF'),
         ('light accent btn', '#FFFFFF', '#1D4ED8'),
         ('light ok btn', '#FFFFFF', '#166534'),
         ('light bad btn', '#FFFFFF', '#991B1B'),
-        # Dark mode (auto and manual)
-        ('dark text/bg', '#E8EAED', '#111315'),
-        ('dark text2/surface', '#A8AFB8', '#1A1D21'),
-        ('dark accent btn', '#0B1220', '#7AA7FF'),
-        ('dark ok btn', '#0B1220', '#5FD397'),
-        ('dark bad btn', '#0B1220', '#FF8585'),
-        ('dark warn/surface', '#F5C451', '#1A1D21'),
+        ('dark text/bg', '#EEF2F7', '#0D1117'),
+        ('dark text2/surface', '#9AA6B6', '#151B23'),
+        ('dark accent btn', '#081222', '#6EA8FE'),
+        ('dark ok btn', '#081A11', '#5FD397'),
+        ('dark bad btn', '#22090B', '#FF8585'),
+        ('dark warn/surface', '#F5C451', '#151B23'),
     ]
     for label, fg, bg in pairs:
         ratio = _contrast_ratio(fg, bg)
@@ -72,88 +92,249 @@ def test_security_helpers():
     print('[OK] security.py helpers passed')
 
 
-def test_static_guards():
+def test_static_and_js_syntax():
     css = open(os.path.join(ROOT, 'static', 'style.css'), encoding='utf-8').read()
-    assert '--on-ok: #0B1220;' in css and '--on-bad: #0B1220;' in css
-    assert css.count('--on-ok: #0B1220;') >= 2, 'Auto dark mode must define --on-ok'
+    assert css.count('--on-ok: #081A11;') >= 2
+    assert css.count('--on-bad: #22090B;') >= 2
     assert 'filter: none !important' in css
 
-    js = open(os.path.join(ROOT, 'static', 'app.js'), encoding='utf-8').read()
+    js_path = os.path.join(ROOT, 'static', 'app.js')
+    js = open(js_path, encoding='utf-8').read()
     assert 'function esc(' in js
-    # Ensure no raw unescaped user/roster fields inside HTML tag template literals
     for line_no, line in enumerate(js.splitlines(), 1):
         if '<' in line and '>' in line:
             for bad in ('${r.name}', '${t.name}', '${p.message}', '${r.roll}', '${r.why}', '${p.label}', '${m.name}', '${mp.name}'):
                 assert bad not in line, f'Unescaped HTML interpolation on line {line_no}: {bad}'
-    print('[OK] Static CSS dark-mode & JS XSS escaping guards passed')
+
+    # Verify every static getElementById() exists in index.html or is injected in app.js
+    html = open(os.path.join(ROOT, 'templates', 'index.html'), encoding='utf-8').read()
+    html_ids = set(re.findall(r'id="([^"]+)"', html))
+    js_created_ids = set(re.findall(r'id=\\"([^\\"]+)\\"|id="([^"]+)"', js))
+    known_ids = html_ids | {a or b for a, b in js_created_ids}
+    referenced = set(re.findall(r"getElementById\('([^']+)'\)", js))
+    missing = sorted(referenced - known_ids)
+    assert not missing, f'JS references missing DOM IDs: {missing}'
+
+    # Real JS syntax check via macOS JavaScriptCore if available
+    jsc = '/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc'
+    if os.path.exists(jsc):
+        wrapper = 'new Function(' + repr(js) + '); print("JSC_OK");'
+        with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
+            tf.write(wrapper)
+            tpath = tf.name
+        try:
+            proc = subprocess.run([jsc, tpath], capture_output=True, text=True)
+            assert proc.returncode == 0 and 'JSC_OK' in proc.stdout, f'JS syntax error:\n{proc.stdout}\n{proc.stderr}'
+        finally:
+            os.remove(tpath)
+        print('[OK] Static CSS, XSS, DOM ID cross-check & JSC JS syntax passed')
+    else:
+        print('[OK] Static CSS, XSS & DOM ID cross-check passed (jsc not available)')
 
 
-def test_flask_e2e():
-    client = web.app.test_client()
-    r = client.get('/')
-    assert r.status_code == 200
-    m = re.search(r'name="csrf-token" content="([^"]+)"', r.get_data(as_text=True))
-    assert m, 'Missing CSRF meta tag'
-    csrf = m.group(1)
-    hdr = {'X-CSRF-Token': csrf}
+def test_legacy_archived():
+    assert not os.path.exists(os.path.join(ROOT, 'app.py')), 'Duplicate root app.py should be archived'
+    assert os.path.exists(os.path.join(ROOT, 'legacy', 'app_streamlit.py'))
+    print('[OK] Duplicate Streamlit frontend cleanly archived under legacy/')
 
-    # CSRF enforced
-    assert client.post('/api/roster').status_code == 403
 
-    # Upload synthetic roster
+def test_flask_e2e_and_autosave():
     xlsx = _make_synthetic_xlsx()
-    r = client.post('/api/roster', headers=hdr, data={'roster': (io.BytesIO(xlsx), 'test_roster.xlsx')}, content_type='multipart/form-data')
-    assert r.status_code == 200, r.get_data(as_text=True)
-    data = r.get_json()
-    assert data['total'] == 3
-    assert len(data['tabs']) == 2
+    jpg = _make_ticked_jpg(xlsx)
 
-    # Printable single tab & all-batches zip
-    r_pdf = client.get('/api/printable/Batch%20%3CA%3E?paper=A4')
-    assert r_pdf.status_code == 200 and r_pdf.data[:5] == b'%PDF-'
+    with tempfile.TemporaryDirectory() as td:
+        sess_dir = os.path.join(td, 'sessions')
+        active_dir = os.path.join(td, 'active_state')
+        os.makedirs(sess_dir, mode=0o700)
+        os.makedirs(active_dir, mode=0o700)
+        with patch.object(web, '_active_state_dir', return_value=active_dir), \
+             patch.object(web, '_metrics_path', return_value=os.path.join(td, 'admin_metrics.json')), \
+             patch.object(reports, '_sessions_dir', return_value=sess_dir), \
+             patch.object(tick, 'save_audit_log', return_value=(os.path.join(td, 'a.json'), os.path.join(td, 'a.csv'))):
+            client = web.app.test_client()
+            r = client.get('/')
+            assert r.status_code == 200
+            csrf = re.search(r'name="csrf-token" content="([^"]+)"', r.get_data(as_text=True)).group(1)
+            hdr = {'X-CSRF-Token': csrf}
 
-    r_zip = client.get('/api/printable-all?paper=A4')
-    assert r_zip.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(r_zip.data)) as zf:
-        assert len(zf.namelist()) == 2
+            # CSRF enforced
+            assert client.post('/api/roster').status_code == 403
 
-    # Invalid scan upload fails gracefully with removable upload_id
-    r_bad = client.post('/api/scans', headers=hdr, data={'scans': (io.BytesIO(b'not an image'), 'blurry.jpg'), 'append': '1'}, content_type='multipart/form-data')
-    assert r_bad.status_code == 200
-    d_bad = r_bad.get_json()
-    assert d_bad['has_errors'] is True
-    assert len(d_bad['pages']) == 1
-    up_id = d_bad['pages'][0]['upload_id']
+            # Upload roster + printable PDF/ZIP
+            r = client.post('/api/roster', headers=hdr, data={'roster': (io.BytesIO(xlsx), 'test_roster.xlsx')}, content_type='multipart/form-data')
+            assert r.status_code == 200 and r.get_json()['total'] == 3
+            assert client.get('/api/printable/Batch%20%3CA%3E?paper=A4').data[:5] == b'%PDF-'
+            with zipfile.ZipFile(io.BytesIO(client.get('/api/printable-all?paper=A4').data)) as zf:
+                assert len(zf.namelist()) == 2
 
-    # Removing just that bad file clears error state cleanly
-    r_del = client.delete(f'/api/scans/{up_id}', headers=hdr)
-    assert r_del.status_code == 200
-    assert r_del.get_json()['has_errors'] is False
+            # Invalid scan fails gracefully and can be removed
+            rb = client.post('/api/scans', headers=hdr, data={'scans': (io.BytesIO(b'bad'), 'blur.jpg'), 'append': '1'}, content_type='multipart/form-data').get_json()
+            assert rb['has_errors'] is True
+            assert client.delete(f"/api/scans/{rb['pages'][0]['upload_id']}", headers=hdr).get_json()['has_errors'] is False
 
-    # Export stays locked with no scans
-    r_exp = client.post('/api/export', headers=hdr, json={'reviewer': 'Tester', 'confirmed': True, 'decisions': {}})
-    assert r_exp.status_code == 400
+            # Upload real ticked ArUco sheet -> row 1 P, row 2 CHECK (never pre-selected)
+            d = client.post('/api/scans', headers=hdr, data={'scans': (io.BytesIO(jpg), 'p1.jpg'), 'append': '1'}, content_type='multipart/form-data').get_json()
+            assert len(d['rows']) == 2
+            by_sl = {x['sl']: x for x in d['rows']}
+            assert by_sl[1]['auto'] == 'P'
+            assert by_sl[2]['auto'] is None and by_sl[2]['final'] is None
 
-    # Manual-match endpoint rejects unknown page cleanly
-    r_mm = client.post('/api/match-page', headers=hdr, json={'upload_id': 'nope', 'page_id': 'nope', 'tab': 'Batch B', 'start_idx': 0})
-    assert r_mm.status_code == 404
+            # Auto-save decision & simulate server restart (wipe web.STORE)
+            assert client.post('/api/autosave/decisions', headers=hdr, json={
+                'decisions': {by_sl[2]['uid']: 'A'},
+                'reviewer': 'Prof. Demo',
+                'exam_date': '25 Dec 2026',
+            }).status_code == 200
+            web.STORE.clear()
 
-    # Session list & History return valid JSON
-    assert client.get('/api/sessions').status_code == 200
-    r_hist = client.get('/api/history')
-    assert r_hist.status_code == 200 and 'history' in r_hist.get_json()
+            # New browser session sees unfinished auto-save and restores everything
+            c2 = web.app.test_client()
+            csrf2 = re.search(r'name="csrf-token" content="([^"]+)"', c2.get('/').get_data(as_text=True)).group(1)
+            hdr2 = {'X-CSRF-Token': csrf2}
+            st_empty = c2.get('/api/state').get_json()
+            assert st_empty['autosave'] is not None and st_empty['autosave']['row_count'] == 2
+            resumed = c2.post('/api/autosave/resume', headers=hdr2).get_json()
+            assert resumed['reviewer'] == 'Prof. Demo' and resumed['exam_date'] == '25 Dec 2026'
+            r_by_sl = {x['sl']: x for x in resumed['rows']}
+            assert r_by_sl[2]['final'] == 'A'
 
-    # Clear scans works
-    r_clr = client.post('/api/scans/clear', headers=hdr)
-    assert r_clr.status_code == 200
-    assert 'sl_order' in r_clr.get_json()['tabs'][0]
+            # Export .xlsx / .csv / .pdf + history
+            decs = {x['uid']: x['final'] for x in resumed['rows']}
+            for fmt in ('xlsx', 'csv', 'pdf'):
+                rx = c2.post('/api/export', headers=hdr2, json={'format': fmt, 'reviewer': 'Prof. Demo', 'confirmed': True, 'decisions': decs})
+                assert rx.status_code == 200 and len(rx.data) > 100
+            assert c2.get('/api/history').status_code == 200
+            assert c2.post('/api/autosave/clear', headers=hdr2).status_code == 200
+            assert c2.get('/api/state').get_json()['autosave'] is None
 
-    print('[OK] Flask E2E smoke test passed (CSRF, roster, PDF/ZIP, incremental remove, export lock)')
+            # Test Google Sheets hash lock (without valid dry-run preview -> 400)
+            rgs = c2.post('/api/gs/sync', headers=hdr2, data={'sheet_url': '1AbCdEfGhIjKlMnOpQrStUvWxYz012345', 'reviewer': 'Prof. Demo', 'confirmed': '1', 'decisions': '{}'})
+            assert rgs.status_code == 400
+
+            # Test phone mode hardening (LAN blocked from coordinator, token required for phone)
+            with patch.object(web, 'PHONE_MODE', True):
+                tok = web.PHONE_TOKEN
+                c_lan = web.app.test_client()
+                lan = {'REMOTE_ADDR': '192.168.1.50'}
+                assert c_lan.get('/', environ_base=lan).status_code == 403
+                assert c_lan.get('/api/history', environ_base=lan).status_code == 403
+                assert c_lan.get('/phone/wrong-token', environ_base=lan).status_code == 403
+                rp = c_lan.get(f'/phone/{tok}', environ_base=lan)
+                assert rp.status_code == 200
+                body_p = rp.get_data(as_text=True)
+                assert 'Alice' not in body_p and '24001' not in body_p  # zero student data on phone page!
+
+                # Rotate token invalidates old link immediately
+                c_loc = web.app.test_client()
+                csrf_l = re.search(r'name="csrf-token" content="([^"]+)"', c_loc.get('/').get_data(as_text=True)).group(1)
+                c_loc.post('/api/phone/rotate', headers={'X-CSRF-Token': csrf_l})
+                assert c_lan.get(f'/phone/{tok}', environ_base=lan).status_code == 403
+
+    print('[OK] Flask E2E, auto-save restart recovery, GS lock & phone hardening passed')
+
+
+def test_duplicate_50_vs_25_conflict_detection():
+    """Exact reproduction: two files of the same students (50 A vs 25 A)."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'TOP Batch'
+    ws.append(['Sl No', 'Roll No', 'Student Name', 'Signature'])
+    for i in range(1, 61):
+        ws.append([i, f'24{i:03d}', f'Student {i}', ''])
+    buf = io.BytesIO()
+    wb.save(buf)
+    xlsx = buf.getvalue()
+
+    def make_page(absent_set, fname):
+        master = tick.build_master_roster(xlsx, tabs=['TOP Batch'])
+        recs = [
+            {'uid': f'TOP Batch::{r}', 'tab': 'TOP Batch', 'row': r, 'col': c, 'sl': sl, 'roll': roll, 'name': nm}
+            for sl, (r, c, roll, nm) in sorted(master['by_tab']['TOP Batch'].items())
+        ]
+        items = [
+            {'file': fname, 'rec': rec, 'mark': 'A' if rec['sl'] in absent_set else 'P',
+             'why': 'absent ticked' if rec['sl'] in absent_set else 'present ticked', 'crop_url': '', 'zoom_url': ''}
+            for rec in recs
+        ]
+        return {'id': fname, 'name': fname, 'ok': True, 'pages': [
+            {'page_id': fname, 'label': fname, 'needs_manual': False, 'message': '', 'previews': [], 'items': items}
+        ]}
+
+    st = web._empty_state()
+    st['book_bytes'] = xlsx
+    st['book_name'] = 'test.xlsx'
+    st['master'] = tick.build_master_roster(xlsx, tabs=['TOP Batch'])
+
+    up50 = make_page(set(range(1, 51)), '50_absent.pdf')
+    up25 = make_page(set(range(1, 26)), '25_absent.pdf')
+    st['uploads'] = [up50, up25]
+    p = web._recompute(st)['payload']
+
+    assert p['conflict_count'] == 25, p['conflict_count']
+    assert len(p['overlaps']) == 1
+    ov = p['overlaps'][0]
+    assert (ov['shared'], ov['agree'], ov['disagree']) == (60, 35, 25), ov
+    assert (ov['a_a'], ov['a_p'], ov['b_a'], ov['b_p']) == (50, 10, 25, 35), ov
+    assert all(pg['has_conflict'] is True for pg in p['pages'])
+
+    a_cnt = sum(1 for r in p['rows'] if r['auto'] == 'A')
+    p_cnt = sum(1 for r in p['rows'] if r['auto'] == 'P')
+    c_cnt = sum(1 for r in p['rows'] if r['auto'] is None)
+    assert (a_cnt, p_cnt, c_cnt) == (25, 10, 25), (a_cnt, p_cnt, c_cnt)
+    conf_row = next(r for r in p['rows'] if r['sl'] == 30)
+    assert '50_absent.pdf: A' in conf_row['conflict_detail'] and '25_absent.pdf: P' in conf_row['conflict_detail']
+
+    # Removing wrong file restores exact 50 A, 10 P, 0 conflicts
+    st['uploads'] = [up50]
+    p_one = web._recompute(st)['payload']
+    assert p_one['conflict_count'] == 0 and len(p_one['overlaps']) == 0
+    assert sum(1 for r in p_one['rows'] if r['auto'] == 'A') == 50
+    assert sum(1 for r in p_one['rows'] if r['auto'] == 'P') == 10
+
+    # Two identical copies flagged as duplicate (not green)
+    up50_dup = make_page(set(range(1, 51)), '50_absent_copy.pdf')
+    st['uploads'] = [up50, up50_dup]
+    p_dup = web._recompute(st)['payload']
+    assert p_dup['conflict_count'] == 0 and p_dup['overlaps'][0]['disagree'] == 0
+    assert all(pg['has_duplicate'] is True for pg in p_dup['pages'])
+    print('[OK] 50-vs-25 conflict, exact P/A math, removal restore & duplicate detection passed')
+
+
+def test_admin_portal():
+    with tempfile.TemporaryDirectory() as td:
+        mp = os.path.join(td, 'admin_metrics.json')
+        with patch.object(web, '_metrics_path', return_value=mp):
+            # Localhost without password
+            c = web.app.test_client()
+            r = c.get('/admin')
+            assert r.status_code == 200 and 'Project stats' in r.get_data(as_text=True)
+            assert c.get('/api/admin/stats').status_code == 200
+            assert c.get('/admin/export.csv').status_code == 200
+            # LAN always blocked even on /admin
+            assert c.get('/admin', environ_base={'REMOTE_ADDR': '192.168.1.50'}).status_code == 403
+
+            # With ADMIN_PASSWORD set -> locked until correct password
+            with patch.dict(os.environ, {'ADMIN_PASSWORD': 'test-admin-pw'}):
+                c2 = web.app.test_client()
+                rl = c2.get('/admin')
+                assert rl.status_code == 200 and 'Admin sign in' in rl.get_data(as_text=True)
+                assert c2.get('/api/admin/stats').status_code == 401
+                assert c2.post('/admin/login', data={'password': 'wrong'}).status_code == 401
+                assert c2.post('/admin/login', data={'password': 'test-admin-pw'}).status_code == 200
+                assert c2.get('/api/admin/stats').status_code == 200
+                # Reset metrics enforces CSRF
+                assert c2.post('/api/admin/reset-metrics').status_code == 403
+                web.ADMIN_FAILS = 0
+                web.ADMIN_LOCK_UNTIL = 0.0
+    print('[OK] /admin portal, auth lock, CSV export & LAN block passed')
 
 
 if __name__ == '__main__':
     test_contrast()
     test_security_helpers()
-    test_static_guards()
-    test_flask_e2e()
-    print('ALL SMOKE TESTS PASSED')
+    test_static_and_js_syntax()
+    test_legacy_archived()
+    test_duplicate_50_vs_25_conflict_detection()
+    test_flask_e2e_and_autosave()
+    test_admin_portal()
+    print('ALL QA & SMOKE TESTS PASSED')

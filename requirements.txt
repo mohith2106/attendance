@@ -1,4 +1,3 @@
-streamlit
 flask
 openpyxl
 opencv-python-headless

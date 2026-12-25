@@ -44,7 +44,16 @@
   });
   themeBtn.addEventListener('click', () => applyTheme(currentIsDark() ? 'light' : 'dark'));
 
-  // Modals (History, About & zoom lightbox)
+  // Modals (Phone upload, History, About & zoom lightbox)
+  const phoneDlg = document.getElementById('phone-dialog');
+  let phonePollTimer = null;
+  let lastPhoneCount = 0;
+  document.getElementById('btn-phone-upload').addEventListener('click', openPhoneDialog);
+  document.getElementById('btn-close-phone').addEventListener('click', closePhoneDialog);
+  phoneDlg.addEventListener('close', () => {
+    if (phonePollTimer) { clearInterval(phonePollTimer); phonePollTimer = null; }
+  });
+
   const historyDlg = document.getElementById('history-dialog');
   document.getElementById('btn-history').addEventListener('click', openHistory);
   document.getElementById('btn-close-history').addEventListener('click', () => historyDlg.close());
@@ -114,6 +123,168 @@
     }
   }
 
+  // Auto-save active session (debounced so keypresses stay instant)
+  let autosaveTimer = null;
+  let autosaveLabel = '';
+  function scheduleAutosave(changedUids = null) {
+    if (!state.rosterLoaded) return;
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(async () => {
+      const decisions = {};
+      if (changedUids) {
+        for (const r of state.rows) if (changedUids.has(r.uid)) decisions[r.uid] = r.final;
+      } else {
+        for (const r of state.rows) decisions[r.uid] = r.final;
+      }
+      try {
+        const res = await fetch('/api/autosave/decisions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+          body: JSON.stringify({
+            decisions,
+            reviewer: document.getElementById('reviewer-name').value.trim(),
+            exam_date: document.getElementById('exam-date').value.trim(),
+            blank_as_check: document.getElementById('blank-check').checked,
+          }),
+        });
+        if (res.ok) {
+          autosaveLabel = 'Auto-saved';
+          const el = document.getElementById('autosave-ind');
+          if (el) el.textContent = autosaveLabel;
+        }
+      } catch {}
+    }, 250);
+  }
+
+  function applyRosterMeta(data) {
+    state.rosterLoaded = true;
+    state.tabs = data.tabs || [];
+    document.getElementById('roster-chips').innerHTML = state.tabs
+      .map(t => `<span class="chip">${esc(t.name)}: ${esc(t.count)}</span>`).join('');
+    document.getElementById('print-tab').innerHTML = state.tabs
+      .map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
+    document.getElementById('tab-filter').innerHTML = '<option value="">All batches</option>' +
+      state.tabs.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
+    updatePrintLink();
+    const s = data.sanity || {};
+    const notes = [];
+    if (s.duplicate_count) notes.push(`${s.duplicate_count} duplicate roll number(s)`);
+    if (s.prefilled) notes.push(`${s.prefilled} already-filled Signature cell(s)`);
+    if (s.missing_names) notes.push(`${s.missing_names} row(s) missing a name`);
+    if (s.skipped_tabs?.length) notes.push(`skipped tabs: ${s.skipped_tabs.join(', ')}`);
+    const sb = document.getElementById('sanity-box');
+    sb.hidden = notes.length === 0;
+    sb.textContent = notes.length ? `Workbook check: ${notes.join(' · ')}.` : '';
+    renderSavedSessions(data.saved_sessions);
+    document.getElementById('roster-info').hidden = false;
+  }
+
+  async function checkAutosaveOnLoad() {
+    try {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+      if (data.autosave) {
+        const a = data.autosave;
+        document.getElementById('autosave-text').textContent =
+          `Unfinished session found: ${a.workbook} (${a.row_count} rows, saved ${a.saved_at}).`;
+        document.getElementById('autosave-banner').hidden = false;
+      }
+      lastPhoneCount = data.phone_received || 0;
+    } catch {}
+  }
+  checkAutosaveOnLoad();
+
+  document.getElementById('btn-autosave-resume').addEventListener('click', async () => {
+    const res = await fetch('/api/autosave/resume', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
+    const data = await res.json();
+    if (!res.ok) return;
+    document.getElementById('autosave-banner').hidden = true;
+    applyRosterMeta(data);
+    if (data.reviewer) document.getElementById('reviewer-name').value = data.reviewer;
+    if (data.exam_date) document.getElementById('exam-date').value = data.exam_date;
+    document.getElementById('blank-check').checked = Boolean(data.blank_as_check);
+    setMsg(document.getElementById('roster-msg'), `Resumed ${data.workbook}.`, 'ok');
+    applyServerPayload(data);
+    if (state.rows.length) showStep(3);
+    else showStep(2);
+  });
+
+  document.getElementById('btn-autosave-clear').addEventListener('click', async () => {
+    await fetch('/api/autosave/clear', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
+    document.getElementById('autosave-banner').hidden = true;
+    state.rosterLoaded = false;
+    state.rows = [];
+    state.pages = [];
+    state.tabs = [];
+    state.undoStack = [];
+    state.overlaps = [];
+    state.conflictCount = 0;
+    document.getElementById('roster-info').hidden = true;
+    document.getElementById('roster-msg').textContent = '';
+    document.getElementById('scans-msg').textContent = '';
+    document.getElementById('overlap-alert').hidden = true;
+    document.getElementById('page-status').innerHTML = '';
+    document.getElementById('manual-match-list').innerHTML = '';
+    document.getElementById('btn-clear-scans').hidden = true;
+    document.getElementById('to-step-3').disabled = true;
+    showStep(1);
+  });
+
+  // Phone upload dialog (opt-in via ./run.sh --phone)
+  async function renderPhoneDialog() {
+    const body = document.getElementById('phone-body');
+    const res = await fetch('/api/phone/info');
+    const info = await res.json();
+    if (!info.enabled) {
+      const cmd = '"/Users/medisettymohith/Desktop/files/run.sh" --phone';
+      body.innerHTML = `<p>By default this app stays strictly on this Mac (<code>127.0.0.1</code>) for privacy.</p>
+        <p class="muted">To snap photos straight from your phone over Wi-Fi, stop the current server (<code>Ctrl+C</code>) and start it with:</p>
+        <pre class="copy-preview">${esc(cmd)}</pre>
+        <div class="inline-row"><button type="button" class="btn-primary btn-sm" id="btn-copy-phone-cmd">Copy command</button><span id="phone-cmd-msg" class="muted"></span></div>
+        <p class="muted" style="margin-top:12px;">Phone mode uses a private upload-only token link. Your phone never sees student names, roll numbers, or results.</p>`;
+      body.querySelector('#btn-copy-phone-cmd').addEventListener('click', () =>
+        copyText(cmd, body.querySelector('#phone-cmd-msg'), 'Copied.'));
+      return;
+    }
+    lastPhoneCount = info.received_count || 0;
+    body.innerHTML = `<p>Open this private link on your phone (same Wi-Fi network). It is upload-only and never shows student data.</p>
+      <pre class="copy-preview">${esc(info.url)}</pre>
+      <div class="inline-row">
+        <button type="button" class="btn-primary btn-sm" id="btn-copy-phone-url">Copy link</button>
+        <button type="button" class="btn-secondary btn-sm" id="btn-rotate-phone">New link (revoke old)</button>
+        <span id="phone-url-msg" class="muted"></span>
+      </div>
+      <p class="muted" id="phone-rx-count" style="margin-top:12px;">Photos received from phone: ${esc(info.received_count || 0)}</p>`;
+    body.querySelector('#btn-copy-phone-url').addEventListener('click', () =>
+      copyText(info.url, body.querySelector('#phone-url-msg'), 'Copied.'));
+    body.querySelector('#btn-rotate-phone').addEventListener('click', async () => {
+      const rr = await fetch('/api/phone/rotate', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
+      if (rr.ok) renderPhoneDialog();
+    });
+    if (phonePollTimer) clearInterval(phonePollTimer);
+    phonePollTimer = setInterval(async () => {
+      if (!phoneDlg.open) return;
+      try {
+        const pr = await fetch('/api/phone/info');
+        const pi = await pr.json();
+        const cntEl = document.getElementById('phone-rx-count');
+        if (cntEl) cntEl.textContent = `Photos received from phone: ${pi.received_count || 0}`;
+        if ((pi.received_count || 0) > lastPhoneCount) {
+          lastPhoneCount = pi.received_count || 0;
+          const sr = await fetch('/api/state');
+          if (sr.ok) applyServerPayload(await sr.json());
+        }
+      } catch {}
+    }, 2500);
+  }
+  function openPhoneDialog() {
+    phoneDlg.showModal();
+    renderPhoneDialog();
+  }
+  function closePhoneDialog() {
+    phoneDlg.close();
+  }
+
   // App state
   const state = {
     step: 0,
@@ -126,6 +297,8 @@
     activeId: null,
     hasErrors: false,
     hasManual: false,
+    conflictCount: 0,
+    overlaps: [],
     undoStack: [],
     rowNodes: new Map(),
     replaceUploadId: '',
@@ -162,6 +335,24 @@
     btn.addEventListener('click', () => showStep(Number(btn.dataset.step)));
   });
   document.getElementById('btn-start').addEventListener('click', () => showStep(1));
+  document.getElementById('btn-how')?.addEventListener('click', e => {
+    e.preventDefault();
+    document.getElementById('home-info-slot')?.scrollIntoView({ behavior: 'smooth' });
+  });
+
+  // Subtle cursor-tracked 3D tilt for the hero stacked-sheet graphic
+  const heroStage = document.getElementById('hero-stage');
+  if (heroStage && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    heroStage.addEventListener('pointermove', e => {
+      const r = heroStage.getBoundingClientRect();
+      const px = (e.clientX - r.left) / r.width - 0.5;
+      const py = (e.clientY - r.top) / r.height - 0.5;
+      heroStage.style.transform = `perspective(1100px) rotateY(${(px * 8).toFixed(2)}deg) rotateX(${(-py * 8).toFixed(2)}deg)`;
+    });
+    heroStage.addEventListener('pointerleave', () => {
+      heroStage.style.transform = '';
+    });
+  }
   document.getElementById('nav-home').addEventListener('click', e => { e.preventDefault(); showStep(0); });
   document.getElementById('back-to-1').addEventListener('click', () => showStep(1));
   document.getElementById('back-to-2').addEventListener('click', () => showStep(2));
@@ -232,33 +423,13 @@
       setMsg(msg, data.error || 'Could not read workbook.', 'err');
       return;
     }
-    state.rosterLoaded = true;
     state.rows = [];
     state.pages = [];
     state.undoStack = [];
-    state.tabs = data.tabs;
     state.gsPreviewReady = false;
+    document.getElementById('autosave-banner').hidden = true;
     setMsg(msg, `Loaded ${data.total} students from ${data.workbook}.`, 'ok');
-
-    document.getElementById('roster-chips').innerHTML = data.tabs
-      .map(t => `<span class="chip">${esc(t.name)}: ${esc(t.count)}</span>`).join('');
-    document.getElementById('print-tab').innerHTML = data.tabs
-      .map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
-    document.getElementById('tab-filter').innerHTML = '<option value="">All batches</option>' +
-      data.tabs.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
-    updatePrintLink();
-
-    const notes = [];
-    if (data.sanity.duplicate_count) notes.push(`${data.sanity.duplicate_count} duplicate roll number(s)`);
-    if (data.sanity.prefilled) notes.push(`${data.sanity.prefilled} already-filled Signature cell(s)`);
-    if (data.sanity.missing_names) notes.push(`${data.sanity.missing_names} row(s) missing a name`);
-    if (data.sanity.skipped_tabs?.length) notes.push(`skipped tabs: ${data.sanity.skipped_tabs.join(', ')}`);
-    const sb = document.getElementById('sanity-box');
-    sb.hidden = notes.length === 0;
-    sb.textContent = notes.length ? `Workbook check: ${notes.join(' · ')}.` : '';
-
-    renderSavedSessions(data.saved_sessions);
-    document.getElementById('roster-info').hidden = false;
+    applyRosterMeta(data);
     document.getElementById('page-status').innerHTML = '';
     document.getElementById('manual-match-list').innerHTML = '';
     document.getElementById('btn-clear-scans').hidden = true;
@@ -333,6 +504,10 @@
 
     if (state.hasErrors || state.hasManual) {
       setMsg(msg, 'Some pages need your attention below before moving to Summary.', 'err');
+    } else if (state.conflictCount > 0) {
+      setMsg(msg, `Conflict found: ${state.conflictCount} student(s) have different marks across files. Remove the wrong file below, or check them in Step 3.`, 'err');
+    } else if (state.overlaps.length > 0) {
+      setMsg(msg, 'Duplicate copy detected below. Remove one copy before continuing.', 'warn');
     } else if (state.rows.length) {
       setMsg(msg, `Read ${state.rows.length} unique student row(s).`, 'ok');
     } else {
@@ -361,11 +536,44 @@
 
   function renderPageStatus() {
     const wrap = document.getElementById('page-status');
+    const ovBox = document.getElementById('overlap-alert');
     document.getElementById('btn-clear-scans').hidden = state.pages.length === 0;
+
+    // Show unmistakable overlap / conflict warning right above file cards
+    const ovLines = [];
+    for (const ov of (state.overlaps || [])) {
+      if (ov.disagree > 0) {
+        ovLines.push(
+          `<div><strong>Conflict between files:</strong> ${esc(ov.a_name)} (${esc(ov.a_p)} P, ${esc(ov.a_a)} A) and ` +
+          `${esc(ov.b_name)} (${esc(ov.b_p)} P, ${esc(ov.b_a)} A) share ${esc(ov.shared)} student(s) — ` +
+          `<strong>${esc(ov.disagree)} disagree</strong> (${esc(ov.agree)} agree). Remove the wrong file below, or check every flagged row in Step 3.</div>`
+        );
+      } else {
+        ovLines.push(
+          `<div><strong>Duplicate file:</strong> ${esc(ov.a_name)} and ${esc(ov.b_name)} have the exact same ` +
+          `${esc(ov.shared)} student(s) and marks (${esc(ov.a_p)} P, ${esc(ov.a_a)} A). Remove one copy.</div>`
+        );
+      }
+    }
+    for (const p of state.pages) {
+      if (p.stats?.internal_conflicts > 0) {
+        ovLines.push(
+          `<div><strong>Conflict inside ${esc(p.name)}:</strong> ${esc(p.stats.internal_conflicts)} student(s) appear twice with different marks. Check every flagged row in Step 3.</div>`
+        );
+      }
+    }
+    ovBox.hidden = ovLines.length === 0;
+    ovBox.innerHTML = ovLines.join('');
+
     wrap.innerHTML = state.pages.map(p => {
-      const cls = p.ok ? 'ok' : p.needs_manual ? 'warn' : 'bad';
+      const cls = !p.ok ? (p.needs_manual ? 'warn' : 'bad') : p.has_conflict ? 'bad' : p.has_duplicate ? 'warn' : 'ok';
+      const badge = p.has_conflict
+        ? '<span class="tag t-bad" style="margin-right:6px;">Conflict</span>'
+        : p.has_duplicate
+          ? '<span class="tag t-warn" style="margin-right:6px;">Duplicate</span>'
+          : '';
       return `<div class="page-item ${cls}">
-        <div class="page-info"><strong>${esc(p.name)}:</strong> ${esc(p.message)}</div>
+        <div class="page-info">${badge}<strong>${esc(p.name)}:</strong> ${esc(p.message)}</div>
         <div class="page-actions">
           <button type="button" class="btn-secondary btn-sm" data-replace="${esc(p.upload_id)}">Replace</button>
           <button type="button" class="btn-secondary btn-sm btn-danger" data-remove="${esc(p.upload_id)}">Remove</button>
@@ -443,6 +651,8 @@
     state.manualStudents = data.manual_students || {};
     state.hasErrors = Boolean(data.has_errors);
     state.hasManual = Boolean(data.has_manual);
+    state.conflictCount = Number(data.conflict_count || 0);
+    state.overlaps = data.overlaps || [];
     state.gsPreviewReady = false;
     document.getElementById('btn-gs-sync').disabled = true;
     if (data.tabs?.length) state.tabs = data.tabs;
@@ -476,6 +686,9 @@
 
     const alertEl = document.getElementById('review-alert');
     const notes = [];
+    if (state.conflictCount > 0) {
+      notes.push(`${state.conflictCount} student(s) have conflicting marks across pages/files — nothing is pre-selected for them.`);
+    }
     if (data.duplicate_skipped) notes.push(`Skipped ${data.duplicate_skipped} repeated row(s) with identical marks.`);
     if (state.hasErrors) notes.push('Some uploaded pages could not be read. Fix or remove them in Step 2.');
     if (state.hasManual) notes.push('Some pages need manual matching in Step 2.');
@@ -492,6 +705,7 @@
   // Step 3: Build DOM once, update rows incrementally (zero flicker!)
   function statusTagInfo(r) {
     if (r.final === null) {
+      if (r.conflict_detail) return { cls: 't-bad', text: `Conflict (${r.conflict_detail})` };
       const plainWhy = String(r.why || '').includes('conflict') ? 'two pages disagree — pick P or A' : r.why;
       return { cls: 't-warn', text: plainWhy === 'two pages disagree' ? 'Two pages disagree — pick P or A' : `Check: ${plainWhy}` };
     }
@@ -624,6 +838,7 @@
     const node = state.rowNodes.get(r.id);
     if (node) updateRowEl(node, r);
     updateCountersAndButtons();
+    scheduleAutosave(new Set([r.uid]));
     if (advance) advanceFrom(id);
   }
 
@@ -650,6 +865,7 @@
     }
     clearPaperConfirmIfTicked();
     updateCountersAndButtons();
+    scheduleAutosave();
     setMsg(document.getElementById('review-msg'), `Undid change to ${batch.length} row(s).`, 'ok');
   }
 
@@ -663,7 +879,10 @@
       `<span class="c-warn"><strong>${c}</strong> to check</span>` +
       `<span class="c-bad"><strong>${a}</strong> absent</span>` +
       `<span class="c-ok"><strong>${p}</strong> present</span>` +
-      `<span class="muted">${chg} changed</span>`;
+      `<span class="muted">${chg} changed</span>` +
+      `<span class="muted" id="autosave-ind">${esc(autosaveLabel)}</span>`;
+    document.getElementById('absent-head').textContent = `Absent (${a} total)`;
+    document.getElementById('present-sum').textContent = `Present (${p} total)`;
 
     document.getElementById('btn-undo').disabled = state.undoStack.length === 0;
     const btn = document.getElementById('to-step-4');
@@ -698,6 +917,7 @@
     }
     clearPaperConfirmIfTicked();
     updateCountersAndButtons();
+    scheduleAutosave();
     setMsg(document.getElementById('review-msg'), `Marked ${targets.length} filtered row(s) as ${mark}. Doubtful rows were left unchanged.`, 'ok');
   }
   document.getElementById('btn-bulk-p').addEventListener('click', () => bulkMarkClean('P'));
@@ -725,7 +945,7 @@
 
   // Keyboard navigation in Step 3
   document.addEventListener('keydown', e => {
-    if (lightbox.open || aboutDlg.open || historyDlg.open) return;
+    if (lightbox.open || aboutDlg.open || historyDlg.open || phoneDlg.open) return;
     if (state.step !== 3) return;
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
     const ids = visibleIds();
@@ -820,6 +1040,70 @@
     document.getElementById('absentee-preview').textContent = buildAbsenteeMessage() || 'No absent rows.';
   }
 
+  function renderSummaryVisuals(p, a, c, byTab) {
+    const total = Math.max(1, p + a + c);
+    const pctP = ((p / total) * 100);
+    const pctA = ((a / total) * 100);
+    const pctC = ((c / total) * 100);
+    const circ = 2 * Math.PI * 52;
+    const lenP = (pctP / 100) * circ;
+    const lenA = (pctA / 100) * circ;
+    const lenC = (pctC / 100) * circ;
+
+    document.getElementById('summary-donut').innerHTML = `
+      <div class="donut-box">
+        <svg class="donut-svg" viewBox="0 0 132 132" aria-label="${esc(pctP.toFixed(1))}% present">
+          <circle cx="66" cy="66" r="52" fill="none" stroke="var(--surface-alt)" stroke-width="14"></circle>
+          ${p ? `<circle cx="66" cy="66" r="52" fill="none" stroke="var(--ok)" stroke-width="14" stroke-dasharray="${lenP.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="0"></circle>` : ''}
+          ${a ? `<circle cx="66" cy="66" r="52" fill="none" stroke="var(--bad)" stroke-width="14" stroke-dasharray="${lenA.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-lenP).toFixed(2)}"></circle>` : ''}
+          ${c ? `<circle cx="66" cy="66" r="52" fill="none" stroke="var(--warn)" stroke-width="14" stroke-dasharray="${lenC.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-(lenP + lenA)).toFixed(2)}"></circle>` : ''}
+        </svg>
+        <div class="donut-center">
+          <div class="donut-pct">${pctP.toFixed(1)}%</div>
+          <div class="donut-sub">Present</div>
+        </div>
+      </div>
+      <div class="donut-legend">
+        <span><i class="lg-dot" style="background:var(--ok)"></i>${p} P</span>
+        <span><i class="lg-dot" style="background:var(--bad)"></i>${a} A</span>
+        ${c ? `<span><i class="lg-dot" style="background:var(--warn)"></i>${c} Check</span>` : ''}
+      </div>`;
+
+    const barsEl = document.getElementById('summary-bars');
+    barsEl.innerHTML = Array.from(byTab.entries()).map(([t, s]) => {
+      const bt = Math.max(1, s.P + s.A + s.C);
+      const bp = (s.P / bt) * 100;
+      const ba = (s.A / bt) * 100;
+      const bc = (s.C / bt) * 100;
+      return `<div class="bb-item">
+        <div class="bb-head">
+          <span class="bb-name">${esc(t)}</span>
+          <span class="bb-stat">${s.P} P &middot; ${s.A} A &middot; ${bp.toFixed(0)}%</span>
+        </div>
+        <div class="bb-track">
+          <div class="bb-seg-p" style="width:${bp.toFixed(2)}%"></div>
+          <div class="bb-seg-a" style="width:${ba.toFixed(2)}%"></div>
+          <div class="bb-seg-c" style="width:${bc.toFixed(2)}%"></div>
+        </div>
+      </div>`;
+    }).join('');
+
+    const previewRows = state.rows.slice(0, 5);
+    const moreCnt = Math.max(0, state.rows.length - previewRows.length);
+    document.getElementById('summary-sheet-preview').innerHTML =
+      `<div class="sheet-cols" style="grid-template-columns:62px 1fr 48px;"><span>ID</span><span>Name</span><span>Status</span></div>` +
+      previewRows.map(r => {
+        const pillCls = r.final === 'P' ? 'p' : r.final === 'A' ? 'a' : 'w';
+        const pillTxt = r.final === 'P' ? 'P' : r.final === 'A' ? 'A' : 'Check';
+        return `<div class="mini-sheet-row">
+          <span class="mini-sheet-roll">${esc(r.roll)}</span>
+          <span class="mini-sheet-name">${esc(r.name)}</span>
+          <em class="pill ${pillCls}">${pillTxt}</em>
+        </div>`;
+      }).join('') +
+      (moreCnt ? `<div class="mini-sheet-more">+ ${moreCnt} more row(s) ready to export</div>` : '');
+  }
+
   function renderSummary() {
     const p = state.rows.filter(r => r.final === 'P').length;
     const a = state.rows.filter(r => r.final === 'A').length;
@@ -838,6 +1122,7 @@
       else if (r.final === 'A') s.A++;
       else s.C++;
     }
+    renderSummaryVisuals(p, a, c, byTab);
     document.getElementById('batch-summary-table').innerHTML =
       `<table class="data-tbl"><thead><tr><th>Batch</th><th>Present</th><th>Absent</th><th>To check</th><th>Total</th></tr></thead><tbody>` +
       Array.from(byTab.entries()).map(([t, s]) =>
@@ -875,11 +1160,16 @@
   }
   document.getElementById('exam-date')?.addEventListener('input', () => {
     document.getElementById('absentee-preview').textContent = buildAbsenteeMessage() || 'No absent rows.';
+    scheduleAutosave(new Set());
   });
   document.getElementById('btn-copy-absentees').addEventListener('click', () => {
     copyText(buildAbsenteeMessage(), document.getElementById('copy-msg'), 'Copied absentee list.');
   });
-  document.getElementById('reviewer-name').addEventListener('input', updateDownloadState);
+  document.getElementById('reviewer-name').addEventListener('input', () => {
+    updateDownloadState();
+    scheduleAutosave(new Set());
+  });
+  document.getElementById('blank-check').addEventListener('change', () => scheduleAutosave(new Set()));
   document.getElementById('paper-ok').addEventListener('change', e => {
     if (e.target.checked) document.getElementById('confirm-reset-note').hidden = true;
     updateDownloadState();

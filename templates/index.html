@@ -4,16 +4,23 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="csrf-token" content="{{ csrf }}" />
-<title>Lab attendance</title>
+<title>Tickline — Paper to Excel attendance</title>
 <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
 <header class="hdr">
   <div class="hdr-inner">
-    <a href="#" class="brand" id="nav-home">Lab attendance</a>
+    <a href="#" class="brand" id="nav-home">
+      <svg class="brand-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="4"/>
+        <polyline points="8.5 12.5 11 15 16 9.5"/>
+      </svg>
+      <span>Tickline</span>
+    </a>
     <div class="hdr-actions">
       <button type="button" class="btn-ghost" id="btn-history">History</button>
       <button type="button" class="btn-ghost" id="btn-about">About</button>
+      <span class="hdr-sep" aria-hidden="true"></span>
       <button type="button" class="btn-ghost btn-theme" id="btn-theme" aria-label="Toggle light or dark mode">
         <span id="theme-icon" aria-hidden="true"></span>
         <span id="theme-label">Theme</span>
@@ -24,30 +31,88 @@
 
 <main class="container">
   <!-- HOME -->
-  <section id="view-home">
-    <h1 class="home-h1">Lab attendance, without the retyping.</h1>
-    <p class="home-desc">Print a tick sheet, mark Present or Absent during the exam, then photograph each page. The app reads the ticks and fills P or A into your attendance workbook, after you check the results.</p>
-    <button type="button" class="btn-primary btn-lg" id="btn-start">Start attendance</button>
-    <div id="home-info-slot"></div>
+  <section id="view-home" class="home-view">
+    <div class="home-hero">
+      <div class="hero-copy">
+        <div class="hero-eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Paper to Spreadsheet &middot; Local &amp; Private</div>
+        <h1 class="home-h1">Paper attendance, straight into Excel.</h1>
+        <p class="home-desc">Tickline turns paper tick sheets into filled Excel or Google Sheets for classes, exams, offices, and events. Print from any roster, tick Present or Absent on paper, then snap a photo — Tickline reads every mark, flags anything unclear for you to check, and fills P or A without manual retyping.</p>
+        <div class="home-cta">
+          <button type="button" class="btn-primary btn-lg" id="btn-start">Start attendance</button>
+          <a href="#home-info-slot" class="btn-secondary btn-lg" id="btn-how">How it works</a>
+        </div>
+      </div>
+
+      <!-- Layered 3D paper-to-spreadsheet visual (pure CSS + crisp vector lines) -->
+      <div class="hero-stage" id="hero-stage" aria-hidden="true">
+        <div class="stage-grid"></div>
+        <div class="stage-card stage-paper">
+          <div class="paper-corners">
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <div class="paper-head">
+            <span class="paper-bar long"></span>
+            <span class="paper-bar short"></span>
+          </div>
+          <div class="paper-rows">
+            <div class="paper-r"><i class="ln"></i><b class="bx ok">✓</b><b class="bx"></b></div>
+            <div class="paper-r"><i class="ln"></i><b class="bx ok">✓</b><b class="bx"></b></div>
+            <div class="paper-r"><i class="ln"></i><b class="bx"></b><b class="bx bad">✓</b></div>
+            <div class="paper-r"><i class="ln"></i><b class="bx ok">✓</b><b class="bx"></b></div>
+            <div class="paper-r"><i class="ln"></i><b class="bx warn">?</b><b class="bx warn">?</b></div>
+          </div>
+          <div class="scan-sweep"></div>
+        </div>
+
+        <div class="stage-card stage-sheet">
+          <div class="sheet-top">
+            <span class="sheet-dots"><i></i><i></i><i></i></span>
+            <span class="sheet-title">attendance_filled.xlsx</span>
+          </div>
+          <div class="sheet-cols"><span>ID</span><span>Name</span><span>Status</span></div>
+          <div class="sheet-row"><span>24001</span><i class="sl"></i><em class="pill p">P</em></div>
+          <div class="sheet-row"><span>24002</span><i class="sl"></i><em class="pill p">P</em></div>
+          <div class="sheet-row"><span>24003</span><i class="sl"></i><em class="pill a">A</em></div>
+          <div class="sheet-row"><span>24004</span><i class="sl"></i><em class="pill p">P</em></div>
+          <div class="sheet-row active"><span>24005</span><i class="sl"></i><em class="pill w">Check</em></div>
+        </div>
+
+        <div class="stage-badge">
+          <span class="badge-dot"></span>
+          <span>100% local &middot; Zero retyping</span>
+        </div>
+      </div>
+    </div>
+    <div id="home-info-slot" class="home-info"></div>
   </section>
 
   <!-- WORKFLOW -->
   <section id="view-app" hidden>
     <nav class="stepper" aria-label="Progress">
-      <button type="button" class="step" data-step="1"><span class="step-num">1</span>Student list</button>
+      <button type="button" class="step" data-step="1"><span class="step-num">1</span>List</button>
       <button type="button" class="step" data-step="2"><span class="step-num">2</span>Upload photos</button>
       <button type="button" class="step" data-step="3"><span class="step-num">3</span>Review</button>
       <button type="button" class="step" data-step="4"><span class="step-num">4</span>Summary</button>
     </nav>
 
+    <!-- AUTO-SAVE RESUME BANNER -->
+    <div id="autosave-banner" class="note-box autosave-bar" hidden>
+      <span id="autosave-text"></span>
+      <div class="inline-row" style="margin:0;">
+        <button type="button" class="btn-primary btn-sm" id="btn-autosave-resume">Resume</button>
+        <button type="button" class="btn-secondary btn-sm" id="btn-autosave-clear">Start fresh</button>
+      </div>
+    </div>
+
     <!-- STEP 1 -->
     <div class="panel" id="step-1">
-      <h2 class="step-h">Step 1 of 4 — Upload student list</h2>
-      <p class="muted">Upload your .xlsx attendance file. Venue tabs are skipped automatically.</p>
+      <h2 class="step-h">Step 1 of 4 — Upload attendance list</h2>
+      <p class="muted">Upload any .xlsx roster with an ID/Roll column and a Signature/Attendance column. Non-list tabs like Venue are skipped automatically.</p>
       <label class="dropzone" id="roster-drop" for="roster-input">
         <input type="file" id="roster-input" accept=".xlsx" class="sr-only" />
-        <strong>Choose student list (.xlsx)</strong>
-        <span class="muted">or drop the file here</span>
+        <svg class="dz-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <strong>Choose Excel file (.xlsx)</strong>
+        <span class="muted">Drop the file here, or click to browse</span>
       </label>
       <div id="roster-msg" class="msg-slot"></div>
 
@@ -88,12 +153,16 @@
       <p class="muted">Add photos or PDFs of all ticked pages (JPG, PNG, PDF, HEIC, WebP, BMP, TIFF). You can add more photos or remove a single blurry page anytime.</p>
       <label class="dropzone" id="scans-drop" for="scans-input">
         <input type="file" id="scans-input" accept=".jpg,.jpeg,.png,.pdf,.heic,.heif,.webp,.bmp,.tif,.tiff" multiple class="sr-only" />
+        <svg class="dz-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
         <strong>Choose photos or PDFs</strong>
-        <span class="muted">or drop files here</span>
+        <span class="muted">Drop files here, or click to browse</span>
       </label>
       <input type="file" id="replace-input" accept=".jpg,.jpeg,.png,.pdf,.heic,.heif,.webp,.bmp,.tif,.tiff" class="sr-only" />
 
-      <label class="chk-line"><input type="checkbox" id="blank-check" /> Ask me about blank rows</label>
+      <div class="inline-row" style="margin-top:10px;">
+        <label class="chk-line" style="margin-top:0;"><input type="checkbox" id="blank-check" /> Ask me about blank rows</label>
+        <button type="button" class="btn-secondary btn-sm" id="btn-phone-upload">Upload from phone</button>
+      </div>
 
       <div id="read-progress" class="progress-wrap" hidden>
         <div class="progress-text" id="read-progress-text">Reading pages...</div>
@@ -101,6 +170,7 @@
       </div>
 
       <div id="scans-msg" class="msg-slot"></div>
+      <div id="overlap-alert" class="note-box" hidden></div>
       <div id="page-status" class="page-list"></div>
       <div id="manual-match-list"></div>
 
@@ -169,6 +239,25 @@
       <h2 class="step-h">Step 4 of 4 — Summary and download</h2>
       <div class="kpi-grid" id="summary-kpis"></div>
 
+      <!-- Live graphical summary: donut chart, batch bars & mini filled-sheet preview -->
+      <div class="summary-visuals" id="summary-visuals">
+        <div class="vis-card">
+          <div class="vis-title">Overall attendance rate</div>
+          <div id="summary-donut" class="donut-wrap"></div>
+        </div>
+        <div class="vis-card">
+          <div class="vis-title">Breakdown by batch</div>
+          <div id="summary-bars" class="batch-bars"></div>
+        </div>
+        <div class="vis-card vis-sheet-card">
+          <div class="sheet-top">
+            <span class="sheet-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="sheet-title">attendance_filled.xlsx (preview)</span>
+          </div>
+          <div id="summary-sheet-preview"></div>
+        </div>
+      </div>
+
       <div id="batch-summary-wrap" class="sub-panel">
         <div class="sub-panel-title">Totals by batch</div>
         <div id="batch-summary-table" class="table-scroll"></div>
@@ -185,7 +274,7 @@
           <input type="text" id="reviewer-name" class="txt-in" placeholder="Example: Prof. Sharma" maxlength="80" />
         </div>
         <div>
-          <label class="field-lbl" for="exam-date">Exam date (for absentee message)</label>
+          <label class="field-lbl" for="exam-date">Session date (for absentee message)</label>
           <input type="text" id="exam-date" class="txt-in" placeholder="Example: 25 Dec 2026" maxlength="40" />
         </div>
       </div>
@@ -247,6 +336,15 @@
   </section>
 </main>
 
+<!-- PHONE UPLOAD DIALOG -->
+<dialog id="phone-dialog" class="modal">
+  <div class="modal-head">
+    <h2>Upload from phone</h2>
+    <button type="button" class="btn-ghost" id="btn-close-phone">Close</button>
+  </div>
+  <div id="phone-body"></div>
+</dialog>
+
 <!-- HISTORY DIALOG -->
 <dialog id="history-dialog" class="modal">
   <div class="modal-head">
@@ -260,7 +358,7 @@
 <!-- ABOUT DIALOG (keeps progress untouched) -->
 <dialog id="about-dialog" class="modal">
   <div class="modal-head">
-    <h2>About lab attendance</h2>
+    <h2>About Tickline</h2>
     <button type="button" class="btn-ghost" id="btn-close-about">Close</button>
   </div>
   <div id="about-info-slot"></div>
@@ -278,19 +376,34 @@
 </dialog>
 
 <template id="info-tpl">
+  <h3 class="sub-h">Where you can use it</h3>
+  <div class="use-grid">
+    <div class="use-item">
+      <strong>Classes &amp; exams</strong>
+      <p>Lectures, lab tests, placement drives, and exam halls.</p>
+    </div>
+    <div class="use-item">
+      <strong>Offices &amp; teams</strong>
+      <p>Daily roll calls, training sessions, shifts, and meetings.</p>
+    </div>
+    <div class="use-item">
+      <strong>Events &amp; workshops</strong>
+      <p>Bootcamps, orientations, seminars, and check-in desks.</p>
+    </div>
+  </div>
   <h3 class="sub-h">How it works</h3>
   <div class="how-grid">
     <div class="how-item">
       <div class="how-icon" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
       </div>
-      <div><strong>1. Print</strong><p>Download tick sheets made from your roster.</p></div>
+      <div><strong>1. Print</strong><p>Generate tick sheets from any Excel list.</p></div>
     </div>
     <div class="how-item">
       <div class="how-icon" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><polyline points="8 12 11 15 16 9"/></svg>
       </div>
-      <div><strong>2. Mark</strong><p>Tick one box for each student.</p></div>
+      <div><strong>2. Mark</strong><p>Tick one box per person on paper.</p></div>
     </div>
     <div class="how-item">
       <div class="how-icon" aria-hidden="true">
@@ -302,7 +415,7 @@
       <div class="how-icon" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 11 17 15 13"/></svg>
       </div>
-      <div><strong>4. Check and download</strong><p>Fix anything flagged, then get the filled sheet.</p></div>
+      <div><strong>4. Check and download</strong><p>Fix anything flagged, then export or paste into Sheets.</p></div>
     </div>
   </div>
   <h3 class="sub-h">What the marks mean</h3>
@@ -320,7 +433,7 @@
     <li>It can make mistakes, so compare the results with the paper.</li>
     <li>Use flat pages and even light.</li>
     <li>Your original workbook is not changed; you download a filled copy.</li>
-    <li>Student data is processed locally on this computer (<code>127.0.0.1</code>). Files stay on your computer unless you choose to update a Google Sheet. Saved progress and History stay on this computer with owner-only permissions.</li>
+    <li>Everything is processed locally on this computer (<code>127.0.0.1</code>). Files stay on your computer unless you choose to update a Google Sheet.</li>
   </ul>
 </template>
 
