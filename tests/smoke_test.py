@@ -448,6 +448,30 @@ def test_qr_multitab_aruco_and_hosted_mode():
     print('[OK] QR decode, multi-tab ArUco IDs, /healthz, hosted login gate & session isolation passed')
 
 
+def test_faint_ink_and_edge_guards():
+    from PIL import ImageDraw
+    stu = {i: (i + 1, 4, f'24{i:03d}', f'Person {i}') for i in range(1, 10)}
+    _, pages = tick.make_pdf(stu, 'Faint Guard Test', tab_idx=0)
+    im = pages[0].convert('RGB')
+    d = ImageDraw.Draw(im)
+    y0 = tick.TOP - tick.BOX // 2
+    # Row 1: very faint pencil (gray=210) -> must flag 'faint mark', NOT blank A
+    d.line([(tick.PX + 9, y0 + 24), (tick.PX + 18, y0 + 32), (tick.PX + 34, y0 + 12)], fill=(210, 210, 210), width=2)
+    # Row 2: very light blue gel -> must flag 'faint mark', NOT blank A
+    y1 = y0 + tick.STEP
+    d.line([(tick.PX + 9, y1 + 24), (tick.PX + 18, y1 + 32), (tick.PX + 34, y1 + 12)], fill=(195, 210, 245), width=2)
+    # Row 3: tick clipping left edge of P -> must flag 'mark near edge', NOT blank A
+    y2 = y0 + 2 * tick.STEP
+    d.line([(tick.PX - 14, y2 + 18), (tick.PX - 8, y2 + 28), (tick.PX + 4, y2 + 10)], fill=(20, 20, 20), width=3)
+    # Row 4: completely blank control -> must stay A ('blank')
+    _, _, rs = tick.read_image(np.array(im))
+    assert rs[0]['mark'] is None and rs[0]['why'] == 'faint mark', rs[0]
+    assert rs[1]['mark'] is None and rs[1]['why'] == 'faint mark', rs[1]
+    assert rs[2]['mark'] is None and rs[2]['why'] == 'mark near edge', rs[2]
+    assert rs[3]['mark'] == 'A' and rs[3]['why'] == 'blank', rs[3]
+    print('[OK] Faint pencil, light gel, clipped-edge & blank-control guards passed')
+
+
 if __name__ == '__main__':
     test_contrast()
     test_security_helpers()
@@ -458,4 +482,5 @@ if __name__ == '__main__':
     test_admin_portal()
     test_new_safety_and_guide()
     test_qr_multitab_aruco_and_hosted_mode()
+    test_faint_ink_and_edge_guards()
     print('ALL QA & SMOKE TESTS PASSED')

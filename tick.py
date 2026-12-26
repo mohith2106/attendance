@@ -401,19 +401,44 @@ def read_image(im):
     tpl = np.full((BOX+11, BOX+11), 255, np.uint8); cv2.rectangle(tpl, (4,4), (BOX+4, BOX+4), 0, 4)
     out = []
     for i in range(PER):
-        y = TOP+i*STEP; state, pts = [], []
+        y = TOP+i*STEP; state, pts, reasons = [], [], set()
         for x in (PX, AX):
             # find the printed box near its expected place (allows slightly curved paper)
             win = g[y-BOX//2-22:y+BOX//2+23, x-22:x+BOX+23]
             res = cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED)
             _, score, _, (mx, my) = cv2.minMaxLoc(res)
-            if score < .25: state.append(1); pts.append((x+BOX/2, y)); continue
+            if score < .25: state.append(1); reasons.add('unsure'); pts.append((x+BOX/2, y)); continue
             bx, by = x-22+mx+4, y-BOX//2-22+my+4
             paper = np.percentile(win, 85)
-            inner = (paper - g[by+7:by+BOX-6, bx+7:bx+BOX-6].astype(int) > 50).mean()
-            state.append(2 if inner > .06 else 1 if inner > .015 else 0); pts.append((bx+BOX/2, by+BOX/2))
+            g7 = g[by+7:by+BOX-6, bx+7:bx+BOX-6]
+            inner = (paper - g7.astype(int) > 50).mean()
+            st = 2 if inner > .06 else 1 if inner > .015 else 0
+            if st == 0 and g7.size:
+                # Secondary safety guards (only on otherwise-blank boxes; never guess P):
+                # 1) 2x2 smoothed faint-ink check (1px extra inset avoids motion-blur border bleed)
+                #    catches very faint pencil & light gel pen while suppressing sensor/JPEG noise.
+                g8 = g[by+8:by+BOX-7, bx+8:bx+BOX-7]
+                faint = float((cv2.blur(paper - g8.astype(np.float32), (2, 2)) > 25).mean()) if g8.size else 0.0
+                if faint > .02:
+                    st = 1; reasons.add('faint mark')
+                else:
+                    # 2) Narrow outer halo strip catches strokes hugging/clipping the box border.
+                    hl = g[by+5:by+BOX-5, max(0, bx-16):max(1, bx-6)]
+                    hr = g[by+5:by+BOX-5, min(W-1, bx+BOX+6):min(W, bx+BOX+16)]
+                    halo = max(
+                        float((paper - hl.astype(np.float32) > 50).mean()) if hl.size else 0.0,
+                        float((paper - hr.astype(np.float32) > 50).mean()) if hr.size else 0.0,
+                    )
+                    if halo > .03:
+                        st = 1; reasons.add('mark near edge')
+            elif st == 1:
+                reasons.add('unsure')
+            state.append(st); pts.append((bx+BOX/2, by+BOX/2))
         mark = None if 1 in state or state == [2,2] else 'P' if state[0] == 2 else 'A'
-        why = 'unsure' if 1 in state else 'both ticked' if state == [2,2] else 'blank' if state == [0,0] else 'ticked'
+        if 1 in state:
+            why = 'unsure' if 'unsure' in reasons else ('faint mark' if 'faint mark' in reasons else 'mark near edge')
+        else:
+            why = 'both ticked' if state == [2,2] else 'blank' if state == [0,0] else 'ticked'
         cy = int(pts[0][1])
         out.append(dict(mark=mark, why=why, p=pts[0], a=pts[1], size=BOX, crop=im[cy-30:cy+31, 60:AX+120]))
     return ids[0]//4, im, out
