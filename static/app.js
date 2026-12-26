@@ -162,6 +162,8 @@
   function applyRosterMeta(data) {
     state.rosterLoaded = true;
     state.tabs = data.tabs || [];
+    const ab = document.getElementById('autosave-banner');
+    if (ab) ab.hidden = true;
     document.getElementById('roster-chips').innerHTML = state.tabs
       .map(t => `<span class="chip">${esc(t.name)}: ${esc(t.count)}</span>`).join('');
     document.getElementById('print-tab').innerHTML = state.tabs
@@ -1132,6 +1134,17 @@
   }
 
   function renderSummary() {
+    const blankAsA = state.rows.filter(r => r.why === 'blank' && r.final === 'A').length;
+    const brn = document.getElementById('blank-rule-note');
+    if (brn) {
+      if (blankAsA > 0) {
+        brn.hidden = false;
+        brn.textContent = `Heads up: ${blankAsA} blank row(s) on the scanned sheets will be exported as A (Absent). If every absentee was ticked explicitly, turn on "Ask me about blank rows" in Step 2 to review them first.`;
+      } else {
+        brn.hidden = true;
+        brn.textContent = '';
+      }
+    }
     const p = state.rows.filter(r => r.final === 'P').length;
     const a = state.rows.filter(r => r.final === 'A').length;
     const c = state.rows.filter(r => r.final === null).length;

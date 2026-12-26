@@ -114,18 +114,18 @@
         <div class="chips" id="roster-chips"></div>
         <div id="sanity-box" class="note-box" hidden></div>
 
-        <div id="saved-sessions-box" class="sub-panel" hidden>
-          <div class="sub-panel-title">Resume a saved session</div>
-          <div class="inline-row">
+        <details id="saved-sessions-box" class="sec-details" hidden>
+          <summary>Resume a saved session</summary>
+          <div class="inline-row" style="margin-top:8px;">
             <select id="session-select" class="sel"></select>
             <button type="button" class="btn-secondary" id="btn-load-session">Load saved decisions</button>
           </div>
           <div id="session-msg" class="msg-slot"></div>
-        </div>
+        </details>
 
-        <div class="sub-panel">
-          <div class="sub-panel-title">Printable tick sheets (black on white)</div>
-          <div class="inline-row">
+        <details id="print-details" class="sec-details">
+          <summary>Printable tick sheets (black on white)</summary>
+          <div class="inline-row" style="margin-top:8px;">
             <select id="print-tab" class="sel" aria-label="Batch tab"></select>
             <select id="print-paper" class="sel" aria-label="Paper size">
               {% for p in papers %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
@@ -133,7 +133,7 @@
             <a id="print-link" class="btn-secondary" href="#" download>Download sheet PDF</a>
             <a id="print-all-link" class="btn-secondary" href="/api/printable-all?paper=A4" download>Download all batches (.zip)</a>
           </div>
-        </div>
+        </details>
 
         <div class="inline-row footer-row">
           <button type="button" class="btn-primary" id="to-step-2">Next: Upload photos</button>
@@ -298,6 +298,7 @@
       </div>
       <label class="field-lbl" for="walk-ins">People not on this list (optional note)</label>
       <input type="text" id="walk-ins" class="txt-in" placeholder="Example: Late transfer 24991 (marked Present on paper)" maxlength="300" style="max-width:640px;" />
+      <div id="blank-rule-note" class="note-box" hidden style="margin-top:14px;"></div>
       <label class="chk-line"><input type="checkbox" id="paper-ok" /> I compared the roll numbers and results with the paper</label>
       <div id="confirm-reset-note" class="note-box" hidden>Confirmation cleared because you changed a row. Please confirm again before downloading.</div>
 
