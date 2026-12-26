@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="csrf-token" content="{{ csrf }}" />
-<title>Tickline — Paper to Excel attendance</title>
+<title>Tickline: Paper to Excel attendance</title>
 <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -35,9 +35,8 @@
   <section id="view-home" class="home-view">
     <div class="home-hero">
       <div class="hero-copy">
-        <div class="hero-eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Paper to Spreadsheet &middot; Local &amp; Private</div>
         <h1 class="home-h1">Paper attendance, straight into Excel.</h1>
-        <p class="home-desc">Tickline turns paper tick sheets into filled Excel or Google Sheets for classes, exams, offices, and events. Print from any roster, tick Present or Absent on paper, then snap a photo — Tickline reads every mark, flags anything unclear for you to check, and fills P or A without manual retyping.</p>
+        <p class="home-desc">Print tick sheets from any Excel roster, mark Present or Absent on paper, and snap a photo. Tickline reads every box locally, flags unclear marks for review, and fills the P/A column without retyping.</p>
         <div class="home-cta">
           <button type="button" class="btn-primary btn-lg" id="btn-start">Start attendance</button>
           <a href="#home-info-slot" class="btn-secondary btn-lg" id="btn-how">How it works</a>
@@ -67,7 +66,6 @@
 
         <div class="stage-card stage-sheet">
           <div class="sheet-top">
-            <span class="sheet-dots"><i></i><i></i><i></i></span>
             <span class="sheet-title">attendance_filled.xlsx</span>
           </div>
           <div class="sheet-cols"><span>ID</span><span>Name</span><span>Status</span></div>
@@ -76,11 +74,6 @@
           <div class="sheet-row"><span>24003</span><i class="sl"></i><em class="pill a">A</em></div>
           <div class="sheet-row"><span>24004</span><i class="sl"></i><em class="pill p">P</em></div>
           <div class="sheet-row active"><span>24005</span><i class="sl"></i><em class="pill w">Check</em></div>
-        </div>
-
-        <div class="stage-badge">
-          <span class="badge-dot"></span>
-          <span>100% local &middot; Zero retyping</span>
         </div>
       </div>
     </div>
@@ -107,7 +100,7 @@
 
     <!-- STEP 1 -->
     <div class="panel" id="step-1">
-      <h2 class="step-h">Step 1 of 4 — Upload attendance list</h2>
+      <h2 class="step-h">Step 1 of 4: Upload attendance list</h2>
       <p class="muted">Upload any .xlsx roster with an ID/Roll column and a Signature/Attendance column. Non-list tabs like Venue are skipped automatically.</p>
       <label class="dropzone" id="roster-drop" for="roster-input">
         <input type="file" id="roster-input" accept=".xlsx" class="sr-only" />
@@ -150,7 +143,7 @@
 
     <!-- STEP 2 -->
     <div class="panel" id="step-2" hidden>
-      <h2 class="step-h">Step 2 of 4 — Upload photos</h2>
+      <h2 class="step-h">Step 2 of 4: Upload photos</h2>
       <p class="muted">Add photos or PDFs of all ticked pages (JPG, PNG, PDF, HEIC, WebP, BMP, TIFF). You can add more photos or remove a single blurry page anytime.</p>
       <label class="dropzone" id="scans-drop" for="scans-input">
         <input type="file" id="scans-input" accept=".jpg,.jpeg,.png,.pdf,.heic,.heif,.webp,.bmp,.tif,.tiff" multiple class="sr-only" />
@@ -198,7 +191,7 @@
 
     <!-- STEP 3 -->
     <div class="panel" id="step-3" hidden>
-      <h2 class="step-h">Step 3 of 4 — Review</h2>
+      <h2 class="step-h">Step 3 of 4: Review</h2>
       <div class="pin-bar" id="pin-bar"></div>
       <div class="key-bar">
         Keys: <kbd>↑</kbd> <kbd>↓</kbd> move &middot; <kbd>P</kbd> present &middot; <kbd>A</kbd> absent &middot; <kbd>N</kbd> next to check &middot; <kbd>Z</kbd> undo
@@ -251,7 +244,7 @@
 
     <!-- STEP 4 -->
     <div class="panel" id="step-4" hidden>
-      <h2 class="step-h">Step 4 of 4 — Summary and download</h2>
+      <h2 class="step-h">Step 4 of 4: Summary and download</h2>
       <div class="kpi-grid" id="summary-kpis"></div>
 
       <!-- Live graphical summary: donut chart, batch bars & mini filled-sheet preview -->
