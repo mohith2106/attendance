@@ -554,7 +554,7 @@ def _image_quality_warnings(arr):
             gray = cv2.resize(gray, (max(1, int(w * sc)), max(1, int(h * sc))), interpolation=cv2.INTER_AREA)
         warns = []
         lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        if lap_var < 65.0:
+        if lap_var < 400.0:
             warns.append('Photo may be blurry — check marks closely or retake holding steady')
         bright_frac = float((gray >= 250).mean())
         mean_l = float(gray.mean())

@@ -221,8 +221,12 @@ def _trim_from_hdr(g, ys, x1, x2):
     if len(ys) < 3: return ys
     x1, x2 = max(0, int(x1)), min(g.shape[1], int(x2))
     n_chk = min(5, len(ys) - 1)
-    means = [float(g[ys[i]:ys[i + 1], x1:x2].mean()) for i in range(n_chk)]
-    body_med = float(np.median([g[ys[i]:ys[i + 1], x1:x2].mean() for i in range(min(len(ys) - 1, max(3, n_chk)), len(ys) - 1)])) if len(ys) > 4 else max(means)
+    def _cell_mean(r0, r1):
+        sl = g[r0:r1, x1:x2]
+        return float(sl.mean()) if sl.size else 255.0
+    means = [_cell_mean(ys[i], ys[i + 1]) for i in range(n_chk)]
+    body_vals = [_cell_mean(ys[i], ys[i + 1]) for i in range(min(len(ys) - 1, max(3, n_chk)), len(ys) - 1)]
+    body_med = float(np.median(body_vals)) if body_vals else (max(means) if means else 255.0)
     # If there is a clearly darker shaded header band, use its bottom edge
     if body_med - min(means) > 12.0:
         return ys[int(np.argmin(means)) + 1:]
