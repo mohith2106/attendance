@@ -244,7 +244,7 @@
     const res = await fetch('/api/phone/info');
     const info = await res.json();
     if (!info.enabled) {
-      const cmd = '"/Users/medisettymohith/Desktop/files/run.sh" --phone';
+      const cmd = './run.sh --phone';
       body.innerHTML = `<p>By default this app stays strictly on this Mac (<code>127.0.0.1</code>) for privacy.</p>
         <p class="muted">To snap photos straight from your phone over Wi-Fi, stop the current server (<code>Ctrl+C</code>) and start it with:</p>
         <pre class="copy-preview">${esc(cmd)}</pre>
@@ -255,14 +255,22 @@
       return;
     }
     lastPhoneCount = info.received_count || 0;
-    body.innerHTML = `<p>Open this private link on your phone (same Wi-Fi network). It is upload-only and never shows student data.</p>
-      <pre class="copy-preview">${esc(info.url)}</pre>
-      <div class="inline-row">
-        <button type="button" class="btn-primary btn-sm" id="btn-copy-phone-url">Copy link</button>
-        <button type="button" class="btn-secondary btn-sm" id="btn-rotate-phone">New link (revoke old)</button>
-        <span id="phone-url-msg" class="muted"></span>
-      </div>
-      <p class="muted" id="phone-rx-count" style="margin-top:12px;">Photos received from phone: ${esc(info.received_count || 0)}</p>`;
+    const qrSrc = `/api/phone/qr.svg?t=${Date.now()}`;
+    body.innerHTML = `<p>Scan this QR code with your phone camera (same Wi-Fi network) or open the link below. It is upload-only and never shows student data.</p>
+      <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin:12px 0;">
+        <div style="background:#FFFFFF;padding:10px;border-radius:10px;border:1px solid var(--border);display:inline-flex;">
+          <img src="${qrSrc}" alt="Phone upload QR code" width="180" height="180" style="display:block;" />
+        </div>
+        <div style="flex:1;min-width:210px;">
+          <pre class="copy-preview" style="margin-top:0;">${esc(info.url)}</pre>
+          <div class="inline-row">
+            <button type="button" class="btn-primary btn-sm" id="btn-copy-phone-url">Copy link</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-rotate-phone">New link (revoke old)</button>
+            <span id="phone-url-msg" class="muted"></span>
+          </div>
+          <p class="muted" id="phone-rx-count" style="margin-top:10px;">Photos received from phone: ${esc(info.received_count || 0)}</p>
+        </div>
+      </div>`;
     body.querySelector('#btn-copy-phone-url').addEventListener('click', () =>
       copyText(info.url, body.querySelector('#phone-url-msg'), 'Copied.'));
     body.querySelector('#btn-rotate-phone').addEventListener('click', async () => {

@@ -365,6 +365,89 @@ def test_new_safety_and_guide():
     print('[OK] Quality warnings, manual entry, metadata autosave, /guide & prune CSRF passed')
 
 
+def test_qr_multitab_aruco_and_hosted_mode():
+    import qr_svg
+    # 1. Pure-Python QR code decodes cleanly via OpenCV
+    for u in ('http://192.168.1.42:5050/phone/abc123XYZ_456-7890', 'https://tickline.example/' + 'x' * 95):
+        mat = qr_svg.encode_matrix(u)
+        b, sc = 4, 6
+        img = np.full(((len(mat) + 2 * b) * sc, (len(mat) + 2 * b) * sc), 255, np.uint8)
+        for r, row in enumerate(mat):
+            for c, v in enumerate(row):
+                if v:
+                    img[(r + b) * sc:(r + b + 1) * sc, (c + b) * sc:(c + b + 1) * sc] = 0
+        dec, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+        assert dec == u, f'QR decode mismatch: {dec!r} != {u!r}'
+    svg = qr_svg.render_svg('http://10.0.0.5:5050/phone/testtok123')
+    assert svg.startswith('<svg') and svg.endswith('</svg>')
+
+    # 2. Multi-tab ArUco IDs + backward compatibility (tab 0 keeps legacy code=0)
+    students = {i: (i + 1, 'C', f'24{i:03d}', f'Person {i}') for i in range(1, 6)}
+    for t_idx in (0, 1, 2):
+        _, pages = tick.make_pdf(students, f'Tab {t_idx}', tab_idx=t_idx)
+        rgb = np.array(pages[0].convert('RGB'))
+        code, _, rs = tick.read_image(rgb)
+        assert code == t_idx * tick.ARUCO_TAB_STRIDE, f'expected code {t_idx * tick.ARUCO_TAB_STRIDE}, got {code}'
+        assert tick.decode_aruco_code(code) == (t_idx, 0)
+        assert len(rs) == tick.PER
+
+    # 2b. Verify /api/scans auto-routes tab 2 ArUco PDF to the exact right tab (Batch <B>)
+    xlsx = _make_synthetic_xlsx()
+    with tempfile.TemporaryDirectory() as td:
+        active_dir = os.path.join(td, 'active_state')
+        os.makedirs(active_dir, mode=0o700)
+        with patch.object(web, '_active_state_dir', return_value=active_dir), \
+             patch.object(web, '_metrics_path', return_value=os.path.join(td, 'admin_metrics.json')):
+            c = web.app.test_client()
+            csrf = re.search(r'name="csrf-token" content="([^"]+)"', c.get('/').get_data(as_text=True)).group(1)
+            hdr = {'X-CSRF-Token': csrf}
+            assert c.post('/api/roster', headers=hdr, data={'roster': (io.BytesIO(xlsx), 'r.xlsx')}, content_type='multipart/form-data').status_code == 200
+            r_meta = c.get('/api/state').get_json()
+            tabs = [t['name'] for t in r_meta['tabs']]
+            if len(tabs) >= 2:
+                pdf_b = c.get(f'/api/printable/{tabs[1]}').data
+                rs_up = c.post('/api/scans', headers=hdr, data={'scans': (io.BytesIO(pdf_b), 'tab2.pdf')}, content_type='multipart/form-data')
+                assert rs_up.status_code == 200
+                up_data = rs_up.get_json()
+                matched_tabs = {row['tab'] for row in up_data['rows']}
+                assert matched_tabs == {tabs[1]}, f'Expected tab {tabs[1]}, got {matched_tabs}'
+
+    # 3. Verify /api/phone/qr.svg in PHONE_MODE=1 and 404 when off
+    with patch.object(web, 'PHONE_MODE', False):
+        assert web.app.test_client().get('/api/phone/qr.svg').status_code == 404
+    with patch.object(web, 'PHONE_MODE', True):
+        rq = web.app.test_client().get('/api/phone/qr.svg')
+        assert rq.status_code == 200 and 'svg' in rq.content_type and b'<svg' in rq.data
+
+    # 4. Hosted mode (APP_PASSWORD): /healthz public, login gate + lockout, per-session isolation
+    with tempfile.TemporaryDirectory() as td:
+        with patch.dict(os.environ, {'APP_PASSWORD': 'test-deploy-password'}), \
+             patch.object(web, 'ROOT_DIR', td):
+            web.APP_AUTH_STATE.clear()
+            c = web.app.test_client()
+            assert c.get('/healthz').status_code == 200
+            assert c.get('/').status_code == 302
+            assert c.get('/api/state').status_code == 401
+            for _ in range(4):
+                assert c.post('/login', data={'password': 'wrong'}).status_code == 401
+            assert c.post('/login', data={'password': 'wrong'}).status_code == 429
+            web.APP_AUTH_STATE.clear()
+            c1 = web.app.test_client()
+            c2 = web.app.test_client()
+            assert c1.post('/login', data={'password': 'test-deploy-password'}).status_code == 302
+            assert c2.post('/login', data={'password': 'test-deploy-password'}).status_code == 302
+            c1.get('/')
+            c2.get('/')
+            with web.app.test_request_context('/'):
+                web.session['sid'] = 'user-one-sid'
+                d1 = web._active_state_dir()
+            with web.app.test_request_context('/'):
+                web.session['sid'] = 'user-two-sid'
+                d2 = web._active_state_dir()
+            assert d1 != d2 and d1.startswith(td) and d2.startswith(td)
+    print('[OK] QR decode, multi-tab ArUco IDs, /healthz, hosted login gate & session isolation passed')
+
+
 if __name__ == '__main__':
     test_contrast()
     test_security_helpers()
@@ -374,4 +457,5 @@ if __name__ == '__main__':
     test_flask_e2e_and_autosave()
     test_admin_portal()
     test_new_safety_and_guide()
+    test_qr_multitab_aruco_and_hosted_mode()
     print('ALL QA & SMOKE TESTS PASSED')

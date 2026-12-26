@@ -18,7 +18,8 @@ import uuid
 import zipfile
 import cv2
 import numpy as np
-from flask import Flask, jsonify, render_template, request, send_file, session
+from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, session
+import qr_svg
 import reports
 import security
 import tick
@@ -28,6 +29,12 @@ app.config['SECRET_KEY'] = os.environ.get('FLASK_SECRET_KEY') or secrets.token_h
 app.config['MAX_CONTENT_LENGTH'] = 60 * 1024 * 1024
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+TRUST_PROXY = os.environ.get('TRUST_PROXY') == '1'
+if os.environ.get('HTTPS') == '1' or TRUST_PROXY:
+    app.config['SESSION_COOKIE_SECURE'] = True
+if TRUST_PROXY:
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SA_KEY = os.path.join(ROOT_DIR, 'service_account.json')
@@ -39,7 +46,11 @@ PHONE_TOKEN = secrets.token_urlsafe(16)
 PHONE_RECEIVED = 0
 RUNTIME_PORT = int(os.environ.get('PORT', '5050'))
 
-# Admin auth state (optional ADMIN_PASSWORD; always localhost-only)
+# Optional hosted/online login gate (set APP_PASSWORD when deploying online)
+# When unset (default local Mac mode), behavior stays strictly localhost-only.
+APP_AUTH_STATE = {}  # ip -> [fail_count, lock_until_ts]
+
+# Admin auth state (optional ADMIN_PASSWORD)
 ADMIN_FAILS = 0
 ADMIN_LOCK_UNTIL = 0.0
 
@@ -48,10 +59,22 @@ STORE = {}
 ACTIVE_SID = None
 
 
+def _configured_app_password():
+    return os.environ.get('APP_PASSWORD', '')
+
+
 def _active_state_dir():
-    d = os.path.join(ROOT_DIR, 'runs', 'active_state')
+    base = os.path.join(ROOT_DIR, 'runs', 'active_state')
+    if _configured_app_password():
+        # Per-browser-session isolation in hosted/multi-user mode
+        sid = session.get('sid') or 'anon'
+        bucket = hashlib.sha256(str(sid).encode('utf-8')).hexdigest()[:16]
+        d = os.path.join(base, bucket)
+    else:
+        d = base
     os.makedirs(d, mode=0o700, exist_ok=True)
-    security.secure_chmod(os.path.dirname(d), is_dir=True)
+    security.secure_chmod(os.path.dirname(base), is_dir=True)
+    security.secure_chmod(base, is_dir=True)
     security.secure_chmod(d, is_dir=True)
     return d
 
@@ -114,14 +137,24 @@ def _lan_ip():
 
 
 @app.before_request
-def _enforce_localhost_for_coordinator():
-    """When PHONE_MODE=1 binds to 0.0.0.0, block every non-localhost route except /phone/<token>."""
-    if request.remote_addr in LOCALHOST_IPS:
-        return None
-    if not PHONE_MODE:
-        return jsonify({'error': 'Access restricted to localhost.'}), 403
+def _enforce_access_control():
+    """Local mode: localhost-only (plus opt-in /phone/<token>).
+    Hosted mode (APP_PASSWORD set): requires sign-in with per-session isolation.
+    """
     path = request.path or ''
-    if path == f'/phone/{PHONE_TOKEN}' or path == f'/api/phone/{PHONE_TOKEN}/upload':
+    if path == '/healthz':
+        return None
+    if PHONE_MODE and (path == f'/phone/{PHONE_TOKEN}' or path == f'/api/phone/{PHONE_TOKEN}/upload'):
+        return None
+    if _configured_app_password():
+        if path in ('/login', '/logout') or path.startswith('/static/'):
+            return None
+        if session.get('app_ok'):
+            return None
+        if path.startswith('/api/'):
+            return jsonify({'error': 'Sign-in required.'}), 401
+        return redirect('/login')
+    if request.remote_addr in LOCALHOST_IPS:
         return None
     return jsonify({'error': 'Access restricted to localhost.'}), 403
 
@@ -915,12 +948,19 @@ def _process_one_upload(data, safe_name, master, blank_as_check):
 
         matched_recs, note = (None, '')
         if page is not None:
+            t_idx, pg_num = tick.decode_aruco_code(page)
+            cand_tabs = []
+            if 0 <= t_idx < len(master['tabs']):
+                cand_tabs.append(master['tabs'][t_idx])
             for t in master['tabs']:
+                if t not in cand_tabs:
+                    cand_tabs.append(t)
+            for t in cand_tabs:
                 items_t = sorted(master['by_tab'][t].items())
-                sl_slice = items_t[page * tick.PER:(page + 1) * tick.PER]
+                sl_slice = items_t[pg_num * tick.PER:(pg_num + 1) * tick.PER]
                 if sl_slice:
                     matched_recs = _build_records_for_slice(t, sl_slice)
-                    note = f'{t} (page {page + 1})'
+                    note = f'{t} (page {pg_num + 1})'
                     break
         else:
             matched_recs, note = tick.match_page_to_master(rs, master)
@@ -1099,6 +1139,52 @@ def phone_upload(token):
     return jsonify({'ok': False, 'message': up.get('message', 'Could not read photo.')})
 
 
+@app.get('/healthz')
+def healthz():
+    return jsonify({'ok': True})
+
+
+@app.get('/login')
+def login_page():
+    _, _ = _get_sid()
+    if not _configured_app_password() or session.get('app_ok'):
+        return redirect('/')
+    return render_template('login.html', csrf=session['csrf'], error='')
+
+
+@app.post('/login')
+def login_submit():
+    import time as _t
+    _, _ = _get_sid()
+    expected = _configured_app_password()
+    if not expected:
+        return redirect('/')
+    ip = request.remote_addr or 'unknown'
+    fails, lock_until = APP_AUTH_STATE.get(ip, (0, 0.0))
+    now = _t.time()
+    if now < lock_until:
+        wait_s = int(lock_until - now)
+        return render_template('login.html', csrf=session['csrf'], error=f'Too many attempts. Wait {wait_s} seconds.'), 429
+    pw = request.form.get('password', '')
+    if security.verify_password(pw, expected):
+        APP_AUTH_STATE.pop(ip, None)
+        session['app_ok'] = True
+        return redirect('/')
+    fails += 1
+    if fails >= security.MAX_AUTH_ATTEMPTS:
+        APP_AUTH_STATE[ip] = (0, now + security.AUTH_LOCKOUT_SECONDS)
+        return render_template('login.html', csrf=session['csrf'], error='Locked for 5 minutes after repeated failed attempts.'), 429
+    APP_AUTH_STATE[ip] = (fails, 0.0)
+    left = security.MAX_AUTH_ATTEMPTS - fails
+    return render_template('login.html', csrf=session['csrf'], error=f'Incorrect password. {left} attempt(s) left.'), 401
+
+
+@app.post('/logout')
+def logout():
+    session.pop('app_ok', None)
+    return redirect('/login' if _configured_app_password() else '/')
+
+
 @app.get('/api/phone/info')
 def phone_info():
     if not PHONE_MODE:
@@ -1111,6 +1197,16 @@ def phone_info():
         'url': f'http://{ip}:{RUNTIME_PORT}/phone/{PHONE_TOKEN}',
         'received_count': PHONE_RECEIVED,
     })
+
+
+@app.get('/api/phone/qr.svg')
+def phone_qr_svg():
+    if not PHONE_MODE:
+        return jsonify({'error': 'Phone upload mode is not enabled.'}), 404
+    ip = _lan_ip()
+    url = f'http://{ip}:{RUNTIME_PORT}/phone/{PHONE_TOKEN}'
+    svg = qr_svg.render_svg(url, box_px=210, border=4)
+    return Response(svg, mimetype='image/svg+xml', headers={'Cache-Control': 'no-store'})
 
 
 @app.post('/api/phone/rotate')
@@ -1181,7 +1277,8 @@ def printable_pdf(tab):
     paper = request.args.get('paper', 'A4')
     if paper not in tick.PAPERS:
         paper = 'A4'
-    pdf_bytes, _ = tick.make_pdf(st['master']['by_tab'][tab], tab, paper=paper)
+    tab_idx = st['master']['tabs'].index(tab)
+    pdf_bytes, _ = tick.make_pdf(st['master']['by_tab'][tab], tab, paper=paper, tab_idx=tab_idx)
     safe = security.sanitize_filename(f'tick_sheets_{tab.strip()}_{paper}.pdf')
     return send_file(io.BytesIO(pdf_bytes), mimetype='application/pdf', as_attachment=True, download_name=safe)
 
@@ -1196,8 +1293,8 @@ def printable_all_zip():
         paper = 'A4'
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-        for tab in st['master']['tabs']:
-            pdf_bytes, _ = tick.make_pdf(st['master']['by_tab'][tab], tab, paper=paper)
+        for idx, tab in enumerate(st['master']['tabs']):
+            pdf_bytes, _ = tick.make_pdf(st['master']['by_tab'][tab], tab, paper=paper, tab_idx=idx)
             safe = security.sanitize_filename(f'tick_sheets_{tab.strip().replace(" ", "_")}_{paper}.pdf')
             zf.writestr(safe, pdf_bytes)
     buf.seek(0)

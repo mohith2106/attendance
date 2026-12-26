@@ -79,18 +79,36 @@ PAPERS = {
     'A3': (2339, 3307),      # 297 x 420 mm @ 200 dpi
 }
 
-def make_pdf(students, title, paper='A4'):
-    """Printable sheet (30 students/page) scaled cleanly onto any paper size (A3/A4/A5/Letter/Legal)."""
+# DICT_4X4_1000 gives 1000 markers = 250 unique 4-corner pages.
+# With stride 16: tab 0 keeps legacy IDs (0..15 pages = 480 rows),
+# tabs 1..14 get distinct ID ranges (15 tabs x 16 pages = 7,200 rows max).
+ARUCO_TAB_STRIDE = 16
+
+
+def decode_aruco_code(code):
+    """Return (tab_idx, page_idx) for an ArUco page group code."""
+    c = int(code)
+    return c // ARUCO_TAB_STRIDE, c % ARUCO_TAB_STRIDE
+
+
+def make_pdf(students, title, paper='A4', tab_idx=0):
+    """Printable sheet (30 students/page) scaled cleanly onto any paper size (A3/A4/A5/Letter/Legal).
+    tab_idx=0 preserves legacy marker IDs so already-printed sheets remain 100% compatible.
+    """
     pw, ph = PAPERS.get(paper, (W, H))
     sls = sorted(students); pages = []
     font_h = ImageFont.load_default(size=28)
     font = ImageFont.load_default(size=23)
     font_s = ImageFont.load_default(size=19)
     n_pages = max(1, (len(sls)+PER-1)//PER)
+    t_idx = max(0, int(tab_idx or 0))
     for pg in range(n_pages):
+        code = t_idx * ARUCO_TAB_STRIDE + pg
+        if code * 4 + 3 >= 1000:
+            code = pg
         im = Image.new('L', (W, H), 255); d = ImageDraw.Draw(im)
         for c, xy in enumerate(CORNERS):
-            im.paste(Image.fromarray(cv2.aruco.generateImageMarker(D, pg*4+c, MARKER)), xy)
+            im.paste(Image.fromarray(cv2.aruco.generateImageMarker(D, code*4+c, MARKER)), xy)
         d.text((220, 72), f'{title}  |  Page {pg+1} of {n_pages}', font=font_h, fill=0)
         d.text((220, 114), 'Tick ONE box clearly (check or cross) per student. Leave the other box empty.', font=font_s, fill=40)
         # Shaded header row
