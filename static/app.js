@@ -214,7 +214,7 @@
     if (data.room) document.getElementById('session-room').value = data.room;
     if (data.walk_ins) document.getElementById('walk-ins').value = data.walk_ins;
     document.getElementById('blank-check').checked = Boolean(data.blank_as_check);
-    setMsg(document.getElementById('roster-msg'), `Resumed ${data.workbook}.`, 'ok');
+    setMsg(document.getElementById('roster-msg'), `Resumed · ${data.workbook}`, 'ok');
     applyServerPayload(data);
     if (state.rows.length) showStep(3);
     else showStep(2);
@@ -447,7 +447,8 @@
     state.undoStack = [];
     state.gsPreviewReady = false;
     document.getElementById('autosave-banner').hidden = true;
-    setMsg(msg, `Loaded ${data.total} students from ${data.workbook}.`, 'ok');
+    const nGroups = (data.tabs || []).length;
+    setMsg(msg, `Roster ready · ${data.total} students · ${nGroups} group${nGroups === 1 ? '' : 's'}`, 'ok');
     applyRosterMeta(data);
     document.getElementById('page-status').innerHTML = '';
     document.getElementById('manual-match-list').innerHTML = '';
