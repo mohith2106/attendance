@@ -176,6 +176,7 @@
     if (s.duplicate_count) notes.push(`${s.duplicate_count} duplicate roll number(s)`);
     if (s.prefilled) notes.push(`${s.prefilled} already-filled Signature cell(s)`);
     if (s.missing_names) notes.push(`${s.missing_names} row(s) missing a name`);
+    if (s.uncached_formulas) notes.push(`${s.uncached_formulas} row(s) with uncalculated Roll No formulas (open and re-save in Excel first)`);
     if (s.skipped_tabs?.length) notes.push(`skipped tabs: ${s.skipped_tabs.join(', ')}`);
     const sb = document.getElementById('sanity-box');
     sb.hidden = notes.length === 0;

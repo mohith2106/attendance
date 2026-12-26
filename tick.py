@@ -392,6 +392,9 @@ def read_image(im):
     found, ids, _ = cv2.aruco.ArucoDetector(D).detectMarkers(g)
     ids = [] if ids is None else ids.ravel().tolist()
     if len(ids) != 4 or len({i//4 for i in ids}) != 1 or {i % 4 for i in ids} != {0, 1, 2, 3}:
+        uniq_ids = set(ids)
+        if 2 <= len(uniq_ids) <= 3 and len({i // 4 for i in uniq_ids}) == 1:
+            raise ValueError(f'Only {len(uniq_ids)} of 4 black corner squares are visible — retake flat with all four corners uncovered')
         return _read_table(im)
     src = np.concatenate([found[ids.index((ids[0]//4)*4+c)][0] for c in range(4)])
     dst = np.float32([(x+dx, y+dy) for x, y in CORNERS for dx, dy in ((0,0), (MARKER-1,0), (MARKER-1,MARKER-1), (0,MARKER-1))])

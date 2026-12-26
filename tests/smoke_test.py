@@ -469,7 +469,25 @@ def test_faint_ink_and_edge_guards():
     assert rs[1]['mark'] is None and rs[1]['why'] == 'faint mark', rs[1]
     assert rs[2]['mark'] is None and rs[2]['why'] == 'mark near edge', rs[2]
     assert rs[3]['mark'] == 'A' and rs[3]['why'] == 'blank', rs[3]
-    print('[OK] Faint pencil, light gel, clipped-edge & blank-control guards passed')
+    # Ripped / covered ArUco corner (3 of 4 markers) must raise clear retake error (never silent fallback)
+    ripped = np.array(im).copy()
+    ripped[tick.H - 220:, tick.W - 220:] = (112, 84, 62)
+    try:
+        tick.read_image(ripped)
+        raise AssertionError('Expected ValueError for 3 of 4 ArUco corners')
+    except ValueError as e:
+        assert '3 of 4' in str(e), str(e)
+    # Uncached Excel formula Roll No must be surfaced by check_workbook_sanity()
+    wb_f = openpyxl.Workbook()
+    ws_f = wb_f.active; ws_f.title = 'T'
+    ws_f.append(['Sl No', 'Roll No', 'Student Name', 'Attendance'])
+    ws_f.append([1, '24001', 'A', ''])
+    ws_f.append([2, '=24002', 'B', ''])
+    bf = io.BytesIO(); wb_f.save(bf)
+    m_f = tick.build_master_roster(io.BytesIO(bf.getvalue()))
+    san_f = reports.check_workbook_sanity(bf.getvalue(), m_f)
+    assert len(san_f['uncached_formulas']) == 1, san_f
+    print('[OK] Faint pencil, light gel, clipped-edge, ripped-corner & uncached-formula guards passed')
 
 
 if __name__ == '__main__':

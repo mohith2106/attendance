@@ -43,11 +43,35 @@ def check_workbook_sanity(book_bytes, master):
         if val not in (None, ''):
             prefilled.append(f"{rec['tab']} Sl {rec['sl']} ({rec['roll']}: {val})")
 
+    # Detect uncached Excel formula Roll No cells (data_only=True yields None, silently skipping rows)
+    uncached_formulas = []
+    wb_raw = openpyxl.load_workbook(io.BytesIO(book_bytes), read_only=True, data_only=False)
+    for tab in master['tabs']:
+        ws_raw = wb_raw[tab]
+        ws_val = wb_full[tab]
+        rc = None
+        hdr_row = None
+        for r_idx, row in enumerate(ws_raw.iter_rows(max_row=15, values_only=True), start=1):
+            for c_idx, cell_v in enumerate(row, start=1):
+                if cell_v and any(k in str(cell_v).lower() for k in ('roll', 'reg', 'usn', 'htno', 'student id')):
+                    rc = c_idx
+                    hdr_row = r_idx
+                    break
+            if rc:
+                break
+        if rc and hdr_row:
+            for r_idx, row in enumerate(ws_raw.iter_rows(min_row=hdr_row + 1, values_only=True), start=hdr_row + 1):
+                raw_v = row[rc - 1] if rc - 1 < len(row) else None
+                if isinstance(raw_v, str) and raw_v.startswith('='):
+                    if ws_val.cell(r_idx, rc).value in (None, ''):
+                        uncached_formulas.append(f"{tab} row {r_idx}")
+
     return {
         'skipped_tabs': skipped_tabs,
         'duplicate_rolls': dup_rolls,
         'missing_names': missing_names,
         'prefilled': prefilled,
+        'uncached_formulas': uncached_formulas,
     }
 
 

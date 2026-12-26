@@ -1055,6 +1055,7 @@ def autosave_resume():
         'duplicate_count': len(sanity['duplicate_rolls']),
         'missing_names': len(sanity['missing_names']),
         'prefilled': len(sanity['prefilled']),
+        'uncached_formulas': len(sanity.get('uncached_formulas', [])),
         'skipped_tabs': sanity['skipped_tabs'],
     }
     payload['saved_sessions'] = [
@@ -1260,6 +1261,7 @@ def upload_roster():
             'duplicate_count': len(sanity['duplicate_rolls']),
             'missing_names': len(sanity['missing_names']),
             'prefilled': len(sanity['prefilled']),
+            'uncached_formulas': len(sanity.get('uncached_formulas', [])),
             'skipped_tabs': sanity['skipped_tabs'],
         },
         'saved_sessions': [
