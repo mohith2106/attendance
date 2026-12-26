@@ -18,6 +18,7 @@
       <span>Tickline</span>
     </a>
     <div class="hdr-actions">
+      <a href="/guide" target="_blank" rel="noopener noreferrer" class="btn-ghost">Guide</a>
       <button type="button" class="btn-ghost" id="btn-history">History</button>
       <button type="button" class="btn-ghost" id="btn-about">About</button>
       <span class="hdr-sep" aria-hidden="true"></span>
@@ -174,6 +175,20 @@
       <div id="page-status" class="page-list"></div>
       <div id="manual-match-list"></div>
 
+      <!-- Fallback manual entry when a page photo keeps failing -->
+      <details class="sec-details" id="manual-entry-details">
+        <summary>Enter attendance manually (if a photo fails)</summary>
+        <p class="muted" style="margin:6px 0 8px;">Pick a group and list only the <strong>absent</strong> ID/Roll numbers (comma or new line). Everyone else in that group is marked P.</p>
+        <div class="inline-row">
+          <select id="me-tab" class="sel" aria-label="Group for manual entry"></select>
+        </div>
+        <textarea id="me-absent" class="txt-in" rows="3" placeholder="Example: 24103, 24107, 24112 (leave empty if everyone is Present)" style="max-width:560px;padding:8px 12px;"></textarea>
+        <div class="inline-row">
+          <button type="button" class="btn-secondary btn-sm" id="btn-me-add">Add manual entries</button>
+          <span id="me-msg" class="muted"></span>
+        </div>
+      </details>
+
       <div class="inline-row footer-row">
         <button type="button" class="btn-secondary" id="back-to-1">Back</button>
         <button type="button" class="btn-secondary" id="btn-clear-scans" hidden>Clear all photos</button>
@@ -278,6 +293,18 @@
           <input type="text" id="exam-date" class="txt-in" placeholder="Example: 25 Dec 2026" maxlength="40" />
         </div>
       </div>
+      <div class="field-pair">
+        <div>
+          <label class="field-lbl" for="session-subject">Subject / Event (optional)</label>
+          <input type="text" id="session-subject" class="txt-in" placeholder="Example: DSA Lab Exam / Weekly Sync" maxlength="80" />
+        </div>
+        <div>
+          <label class="field-lbl" for="session-room">Room / Lab (optional)</label>
+          <input type="text" id="session-room" class="txt-in" placeholder="Example: Lab 302 / Conference B" maxlength="60" />
+        </div>
+      </div>
+      <label class="field-lbl" for="walk-ins">People not on this list (optional note)</label>
+      <input type="text" id="walk-ins" class="txt-in" placeholder="Example: Late transfer 24991 (marked Present on paper)" maxlength="300" style="max-width:640px;" />
       <label class="chk-line"><input type="checkbox" id="paper-ok" /> I compared the roll numbers and results with the paper</label>
       <div id="confirm-reset-note" class="note-box" hidden>Confirmation cleared because you changed a row. Please confirm again before downloading.</div>
 

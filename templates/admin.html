@@ -92,6 +92,7 @@
     </div>
     <div class="inline-row" style="margin:0;">
       <a href="/admin/export.csv" class="btn-secondary btn-sm">Export stats CSV</a>
+      <button type="button" class="btn-secondary btn-sm" id="btn-prune">Prune &gt;90d logs</button>
       <button type="button" class="btn-secondary btn-sm" id="btn-refresh">Refresh</button>
       <button type="button" class="btn-secondary btn-sm btn-danger" id="btn-reset">Reset counters</button>
     </div>
@@ -221,6 +222,15 @@
   btnTheme.addEventListener('click', () => applyTheme(isDark() ? 'light' : 'dark'));
 
   document.getElementById('btn-refresh')?.addEventListener('click', () => location.reload());
+  document.getElementById('btn-prune')?.addEventListener('click', async () => {
+    if (!confirm('Delete saved JSON logs, sessions, and Google Sheet backups older than 90 days?')) return;
+    const r = await fetch('/api/admin/prune', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
+    if (r.ok) {
+      const d = await r.json();
+      alert(`Removed ${d.removed} old file(s).`);
+      location.reload();
+    }
+  });
   document.getElementById('btn-reset')?.addEventListener('click', async () => {
     if (!confirm('Reset live event counters? Past completed export history in runs/ will not be deleted.')) return;
     const r = await fetch('/api/admin/reset-metrics', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });

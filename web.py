@@ -71,6 +71,9 @@ def _empty_state():
         'decisions': {},
         'reviewer': '',
         'exam_date': '',
+        'subject': '',
+        'room': '',
+        'walk_ins': '',
         'blank_as_check': False,
         'gs_preview': None,
     }
@@ -210,6 +213,9 @@ def _persist_active_state(st, save_roster=False):
             'book_name': st['book_name'],
             'reviewer': st.get('reviewer', ''),
             'exam_date': st.get('exam_date', ''),
+            'subject': st.get('subject', ''),
+            'room': st.get('room', ''),
+            'walk_ins': st.get('walk_ins', ''),
             'blank_as_check': bool(st.get('blank_as_check')),
             'decisions': st.get('decisions', {}),
             'uploads': ser_uploads,
@@ -288,6 +294,9 @@ def _restore_active_state(st):
     st['decisions'] = d.get('decisions') or {}
     st['reviewer'] = d.get('reviewer', '')
     st['exam_date'] = d.get('exam_date', '')
+    st['subject'] = d.get('subject', '')
+    st['room'] = d.get('room', '')
+    st['walk_ins'] = d.get('walk_ins', '')
     st['blank_as_check'] = bool(d.get('blank_as_check'))
     st['gs_preview'] = None
     return True
@@ -500,6 +509,57 @@ def _build_records_for_slice(tab, sl_slice):
     ]
 
 
+def _image_quality_warnings(arr):
+    """Non-blocking plain-language warnings for blur, glare, or heavy shadow/darkness."""
+    if arr is None or arr.size == 0:
+        return []
+    try:
+        gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY) if arr.ndim == 3 else arr
+        h, w = gray.shape[:2]
+        sc = min(1.0, 900.0 / max(1, max(h, w)))
+        if sc < 1.0:
+            gray = cv2.resize(gray, (max(1, int(w * sc)), max(1, int(h * sc))), interpolation=cv2.INTER_AREA)
+        warns = []
+        lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        if lap_var < 65.0:
+            warns.append('Photo may be blurry — check marks closely or retake holding steady')
+        bright_frac = float((gray >= 250).mean())
+        mean_l = float(gray.mean())
+        if mean_l < 110.0:
+            warns.append('Photo looks dark or shadowed — use even light when possible')
+        elif bright_frac > 0.72 and float(np.percentile(gray, 5)) > 110.0:
+            warns.append('Strong glare or washed-out light detected — check faint ticks carefully')
+        return warns
+    except Exception:
+        return []
+
+
+def _backup_google_sheet(sheet_id, creds, tab_results):
+    """Save current Google Sheet Signature column values locally before overwriting."""
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+        gc = gspread.authorize(Credentials.from_service_account_info(creds, scopes=['https://www.googleapis.com/auth/spreadsheets.readonly']))
+        sh = gc.open_by_key(sheet_id)
+        ws_map = {ws.title.strip().lower(): ws for ws in sh.worksheets()}
+        snap = {'timestamp': datetime.datetime.now().isoformat(timespec='seconds'), 'sheet_id': sheet_id, 'tabs': {}}
+        for tab in tab_results:
+            ws = ws_map.get(tab.strip().lower())
+            if ws is not None:
+                snap['tabs'][tab] = ws.get_all_values()
+        bdir = os.path.join(ROOT_DIR, 'runs', 'gs_backups')
+        os.makedirs(bdir, mode=0o700, exist_ok=True)
+        security.secure_chmod(bdir, is_dir=True)
+        stamp = snap['timestamp'].replace(':', '-')
+        bpath = os.path.join(bdir, f'gs_backup_{stamp}.json')
+        with open(bpath, 'w', encoding='utf-8') as f:
+            json.dump(snap, f)
+        security.secure_chmod(bpath)
+        return os.path.basename(bpath)
+    except Exception:
+        return None
+
+
 def _encode_item(file_label, rec, mark, why, crop):
     return {
         'file': file_label,
@@ -588,13 +648,22 @@ def _recompute(st):
                         up_c += 1
             up_stat['p'], up_stat['a'], up_stat['check'], up_stat['internal_conflicts'] = up_p, up_a, up_c, up_ic
 
-            parts = [f'{len(up_stat["marks"])} students: {up_p} P, {up_a} A']
+            parts = [f'{len(up_stat["marks"])} rows: {up_p} P, {up_a} A']
             if up_c:
                 parts.append(f'{up_c} to check')
             if up_ic:
                 parts.append(f'{up_ic} disagree inside this file')
             elif up_stat['internal_dups']:
                 parts.append(f'{up_stat["internal_dups"]} repeated inside this file')
+            blank_cnt = sum(1 for it in pg_items if it.get('why') == 'blank')
+            blank_warn = ''
+            if len(pg_items) >= 5 and blank_cnt == len(pg_items):
+                blank_warn = f'All {blank_cnt} rows are blank — make sure you did not upload an unmarked sheet.'
+            elif len(pg_items) >= 10 and blank_cnt / max(1, len(pg_items)) >= 0.85:
+                blank_warn = f'{blank_cnt} of {len(pg_items)} rows are blank — double-check this is the right page.'
+            q_warns = list(pg.get('quality_warnings') or [])
+            if blank_warn:
+                q_warns.append(blank_warn)
 
             page_status.append({
                 'upload_id': uid_up,
@@ -604,7 +673,8 @@ def _recompute(st):
                 'needs_manual': False,
                 'has_conflict': up_ic > 0,
                 'has_duplicate': up_stat['internal_dups'] > 0 and up_ic == 0,
-                'stats': {'unique': len(up_stat['marks']), 'P': up_p, 'A': up_a, 'CHECK': up_c, 'internal_conflicts': up_ic, 'internal_dups': up_stat['internal_dups']},
+                'quality_warnings': q_warns,
+                'stats': {'unique': len(up_stat['marks']), 'P': up_p, 'A': up_a, 'CHECK': up_c, 'internal_conflicts': up_ic, 'internal_dups': up_stat['internal_dups'], 'blank': blank_cnt},
                 'message': ' — '.join(parts) + '.',
             })
 
@@ -748,6 +818,9 @@ def _recompute(st):
             'workbook': st['book_name'],
             'reviewer': st.get('reviewer', ''),
             'exam_date': st.get('exam_date', ''),
+            'subject': st.get('subject', ''),
+            'room': st.get('room', ''),
+            'walk_ins': st.get('walk_ins', ''),
             'blank_as_check': bool(st.get('blank_as_check')),
             'pages': page_status,
             'previews': previews,
@@ -875,12 +948,14 @@ def _process_one_upload(data, safe_name, master, blank_as_check):
             continue
 
         rs_use = rs[:len(matched_recs)]
+        q_warns = _image_quality_warnings(arr) if not safe_name.lower().endswith('.pdf') else []
         items = [_encode_item(p_label, rec, r['mark'], r['why'], r['crop']) for rec, r in zip(matched_recs, rs_use)]
         prev_url = _img_data_url(tick.label(im, rs_use, [r['roll'] for r in matched_recs]), 80)
         parsed_pages.append({
             'page_id': page_id,
             'label': p_label,
             'needs_manual': False,
+            'quality_warnings': q_warns,
             'previews': [(f'{p_label} — {note}', prev_url)],
             'items': items,
             'message': f'Read {len(rs_use)} rows ({note}).',
@@ -968,6 +1043,12 @@ def autosave_decisions():
         st['reviewer'] = security.sanitize_text(body.get('reviewer', ''))
     if 'exam_date' in body:
         st['exam_date'] = security.sanitize_text(body.get('exam_date', ''), max_len=40)
+    if 'subject' in body:
+        st['subject'] = security.sanitize_text(body.get('subject', ''), max_len=80)
+    if 'room' in body:
+        st['room'] = security.sanitize_text(body.get('room', ''), max_len=60)
+    if 'walk_ins' in body:
+        st['walk_ins'] = str(body.get('walk_ins', ''))[:1000]
     if 'blank_as_check' in body:
         st['blank_as_check'] = bool(body.get('blank_as_check'))
     _persist_active_state(st, save_roster=False)
@@ -1175,6 +1256,90 @@ def upload_scans():
         _record_event('duplicate_detected', 'duplicates_caught', f"{payload['duplicate_skipped']} duplicate row(s)", payload['duplicate_skipped'])
     payload['added'] = added
     return jsonify(payload)
+
+
+@app.post('/api/manual-entry')
+def manual_entry():
+    """Fallback when a paper photo keeps failing: enter absent IDs for a batch tab."""
+    if not _check_csrf():
+        return jsonify({'error': 'Session expired. Reload the page and try again.'}), 403
+    _, st = _get_sid()
+    if not st['master']:
+        return jsonify({'error': 'Upload a list in Step 1 first.'}), 400
+    body = request.get_json(silent=True) or {}
+    tab = str(body.get('tab', ''))
+    if tab not in st['master']['by_tab']:
+        return jsonify({'error': 'Choose a valid batch/group.'}), 400
+    raw_ids = str(body.get('absent_ids', ''))
+    tokens = [t.strip() for t in raw_ids.replace(',', '\n').replace(';', '\n').splitlines() if t.strip()]
+    wanted = {tick._norm_roll(t) for t in tokens if tick._norm_roll(t)}
+    tab_items = sorted(st['master']['by_tab'][tab].items())
+    known = {tick._norm_roll(roll) for _, (_, _, roll, _) in tab_items}
+    unknown = sorted(wanted - known)
+    matched_recs = _build_records_for_slice(tab, tab_items)
+    items = []
+    for rec in matched_recs:
+        mark = 'A' if rec['roll_key'] in wanted else 'P'
+        items.append({
+            'file': f'manual ({tab})',
+            'rec': rec,
+            'mark': mark,
+            'why': 'manual entry',
+            'crop_url': '',
+            'zoom_url': '',
+        })
+    up_id = uuid.uuid4().hex[:12]
+    st['uploads'].append({
+        'id': up_id,
+        'name': f'Manual entry — {tab}',
+        'ok': True,
+        'pages': [{
+            'page_id': uuid.uuid4().hex[:8],
+            'label': f'Manual entry — {tab}',
+            'needs_manual': False,
+            'quality_warnings': [],
+            'previews': [],
+            'items': items,
+            'message': f'Entered manually ({tab}).',
+        }],
+    })
+    st['gs_preview'] = None
+    _persist_active_state(st, save_roster=False)
+    _record_event('manual_entry', 'scan_files', f'{tab}: {len(items)} rows ({len(wanted & known)} A)')
+    payload = _recompute(st)['payload']
+    payload['unknown_ids'] = unknown
+    return jsonify(payload)
+
+
+@app.get('/guide')
+def faculty_guide():
+    return render_template('guide.html')
+
+
+@app.post('/api/admin/prune')
+def admin_prune():
+    if not _check_csrf():
+        return jsonify({'error': 'Session expired.'}), 403
+    if not _is_admin_authed():
+        return jsonify({'error': 'Admin sign-in required.'}), 401
+    cutoff = datetime.datetime.now().timestamp() - (90 * 86400)
+    runs_dir = os.path.join(ROOT_DIR, 'runs')
+    removed = 0
+    for sub in ('', 'sessions', 'gs_backups'):
+        d = os.path.join(runs_dir, sub) if sub else runs_dir
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            if fn == 'admin_metrics.json' or not fn.endswith('.json'):
+                continue
+            p = os.path.join(d, fn)
+            if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
+                try:
+                    os.remove(p)
+                    removed += 1
+                except OSError:
+                    pass
+    return jsonify({'removed': removed, 'stats': _build_admin_stats()})
 
 
 @app.post('/api/match-page')
@@ -1485,13 +1650,14 @@ def gs_sync():
         return jsonify({'error': 'Run "Preview changes (dry run)" for this sheet and these decisions first.'}), 400
     try:
         creds = _load_sa_creds(request.files.get('service_account'))
+        backup_file = _backup_google_sheet(sheet_id, creds, _build_tab_results(tab_summaries, final_items))
         rep = tick.sync_google_sheet(sheet_id, creds, _build_tab_results(tab_summaries, final_items))
         jp, _ = tick.save_audit_log(reviewer, st['book_name'], tab_summaries, overrides, target='google_sheet')
         st['gs_preview'] = None
         _record_event('gs_sync', 'gs_syncs', f'{len(final_items)} rows synced')
     except Exception as e:
         return jsonify({'error': f'Google Sheets update failed ({type(e).__name__}): {e}'}), 400
-    return jsonify({'report': rep, 'audit_log': os.path.basename(jp)})
+    return jsonify({'report': rep, 'audit_log': os.path.basename(jp), 'backup_file': backup_file})
 
 
 @app.post('/api/export')

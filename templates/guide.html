@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Tickline — Staff &amp; Faculty Quick Guide</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px 24px;
+    background: #FFFFFF; color: #111318;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px; line-height: 1.5;
+  }
+  .page { max-width: 740px; margin: 0 auto; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #111318; padding-bottom: 12px; margin-bottom: 20px; }
+  h1 { font-size: 1.55rem; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { margin: 0; color: #475569; font-size: 0.94rem; }
+  .print-btn {
+    font-family: inherit; font-size: 0.9rem; font-weight: 600;
+    padding: 8px 14px; border-radius: 7px; cursor: pointer;
+    border: 1px solid #111318; background: #111318; color: #FFFFFF;
+  }
+  h2 { font-size: 1.02rem; margin: 18px 0 8px; border-bottom: 1px solid #CBD5E1; padding-bottom: 4px; }
+  ol, ul { margin: 0; padding-left: 20px; }
+  li { margin: 5px 0; }
+  .rules {
+    border: 1.5px solid #111318; border-radius: 8px;
+    padding: 12px 16px; margin-top: 14px; background: #F8FAFC;
+  }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 7px 10px; border: 1px solid #CBD5E1; font-size: 0.92rem; }
+  th { background: #F1F5F9; }
+  @media print {
+    body { padding: 0; }
+    .no-print { display: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="top">
+    <div>
+      <h1>Tickline — One-Page Staff Guide</h1>
+      <p class="sub">How to mark, photograph, and finalize paper attendance sheets accurately.</p>
+    </div>
+    <button type="button" class="print-btn no-print" onclick="window.print()">Print this page</button>
+  </div>
+
+  <h2>1. Before the session</h2>
+  <ol>
+    <li>Upload your Excel (<code>.xlsx</code>) roster in Step 1. Tickline automatically detects each batch/group tab.</li>
+    <li>Open <strong>Printable tick sheets</strong> and print black-on-white A4 pages (30 people per page).</li>
+    <li>Do not fold or cover the <strong>four black corner squares</strong> on any page.</li>
+  </ol>
+
+  <div class="rules">
+    <h2 style="margin-top:0;border:0;padding:0;">2. Three rules while marking</h2>
+    <ul>
+      <li><strong>One separate tick per person</strong> inside either the <strong>P</strong> or <strong>A</strong> box. Do not draw continuous vertical lines down the column.</li>
+      <li><strong>If you tick the wrong box, scribble it out and tick the right one.</strong> Do not use whitener/correction fluid — Tickline automatically flags scribbled corrections for confirmation.</li>
+      <li><strong>Leave absent rows blank or tick A.</strong> Note late walk-ins/transfers at the bottom margin so the coordinator can record them.</li>
+    </ul>
+  </div>
+
+  <h2>3. What the marks mean</h2>
+  <table>
+    <thead><tr><th>On paper</th><th>Entered in sheet</th></tr></thead>
+    <tbody>
+      <tr><td>Present box ticked</td><td><strong>P</strong></td></tr>
+      <tr><td>Absent box ticked (or nothing ticked)</td><td><strong>A</strong></td></tr>
+      <tr><td>Both boxes ticked, scribble-out, or unclear dot</td><td><strong>Flagged for human review (never guessed)</strong></td></tr>
+    </tbody>
+  </table>
+
+  <h2>4. Taking good photos</h2>
+  <ul>
+    <li>Lay each sheet <strong>flat</strong> on a contrasting desk in <strong>even light</strong> (avoid direct phone shadows or shiny glare).</li>
+    <li>Hold the camera straight above the page so <strong>all four corner squares</strong> are clearly visible.</li>
+    <li>Take one photo per page. If a page looks blurry or shadowed, tap <strong>Replace</strong> in Step 2 and retake just that page.</li>
+  </ul>
+
+  <h2>5. Checking and finishing</h2>
+  <ol>
+    <li>In Step 3, resolve every row under <strong>Needs your check</strong> first (use keys <strong>P</strong>, <strong>A</strong>, <strong>↑/↓</strong>, <strong>N</strong>, and <strong>Z</strong> to undo).</li>
+    <li>Quickly compare the <strong>Absent</strong> list against the paper sheets.</li>
+    <li>In Step 4, enter your name, tick the paper-check box, then click <strong>Copy P/A column</strong> to paste into Google Sheets — or download <code>attendance_filled.xlsx</code> and the WhatsApp absentee list.</li>
+  </ol>
+</div>
+</body>
+</html>

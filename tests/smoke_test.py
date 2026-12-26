@@ -329,6 +329,42 @@ def test_admin_portal():
     print('[OK] /admin portal, auth lock, CSV export & LAN block passed')
 
 
+def test_new_safety_and_guide():
+    # Image quality warning on dark & blurry images
+    dark = np.full((200, 200, 3), 40, dtype=np.uint8)
+    w_dark = web._image_quality_warnings(dark)
+    assert any('blurry' in w.lower() for w in w_dark)
+    assert any('dark' in w.lower() for w in w_dark)
+
+    # Guide route + manual entry + unknown IDs + metadata autosave + prune CSRF
+    xlsx = _make_synthetic_xlsx()
+    with tempfile.TemporaryDirectory() as td:
+        active_dir = os.path.join(td, 'active_state')
+        os.makedirs(active_dir, mode=0o700)
+        with patch.object(web, '_active_state_dir', return_value=active_dir), \
+             patch.object(web, '_metrics_path', return_value=os.path.join(td, 'admin_metrics.json')):
+            c = web.app.test_client()
+            assert c.get('/guide').status_code == 200
+            csrf = re.search(r'name="csrf-token" content="([^"]+)"', c.get('/').get_data(as_text=True)).group(1)
+            hdr = {'X-CSRF-Token': csrf}
+            assert c.post('/api/roster', headers=hdr, data={'roster': (io.BytesIO(xlsx), 'r.xlsx')}, content_type='multipart/form-data').status_code == 200
+            rm = c.post('/api/manual-entry', headers=hdr, json={'tab': 'Batch <A>', 'absent_ids': '24002, 99999'})
+            assert rm.status_code == 200
+            dm = rm.get_json()
+            assert dm['unknown_ids'] == ['99999']
+            by_sl = {x['sl']: x for x in dm['rows']}
+            assert by_sl[1]['auto'] == 'P' and by_sl[2]['auto'] == 'A'
+            assert c.post('/api/autosave/decisions', headers=hdr, json={'subject': 'DSA Lab', 'room': 'Lab 302', 'walk_ins': '24999 Late'}).status_code == 200
+            web.STORE.clear()
+            c2 = web.app.test_client()
+            csrf2 = re.search(r'name="csrf-token" content="([^"]+)"', c2.get('/').get_data(as_text=True)).group(1)
+            resumed = c2.post('/api/autosave/resume', headers={'X-CSRF-Token': csrf2}).get_json()
+            assert resumed['subject'] == 'DSA Lab' and resumed['room'] == 'Lab 302' and '24999' in resumed['walk_ins']
+            assert c2.post('/api/admin/prune').status_code == 403
+            assert c2.post('/api/admin/prune', headers={'X-CSRF-Token': csrf2}).status_code == 200
+    print('[OK] Quality warnings, manual entry, metadata autosave, /guide & prune CSRF passed')
+
+
 if __name__ == '__main__':
     test_contrast()
     test_security_helpers()
@@ -337,4 +373,5 @@ if __name__ == '__main__':
     test_duplicate_50_vs_25_conflict_detection()
     test_flask_e2e_and_autosave()
     test_admin_portal()
+    test_new_safety_and_guide()
     print('ALL QA & SMOKE TESTS PASSED')

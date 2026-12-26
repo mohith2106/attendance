@@ -144,6 +144,9 @@
             decisions,
             reviewer: document.getElementById('reviewer-name').value.trim(),
             exam_date: document.getElementById('exam-date').value.trim(),
+            subject: document.getElementById('session-subject').value.trim(),
+            room: document.getElementById('session-room').value.trim(),
+            walk_ins: document.getElementById('walk-ins').value.trim(),
             blank_as_check: document.getElementById('blank-check').checked,
           }),
         });
@@ -162,6 +165,8 @@
     document.getElementById('roster-chips').innerHTML = state.tabs
       .map(t => `<span class="chip">${esc(t.name)}: ${esc(t.count)}</span>`).join('');
     document.getElementById('print-tab').innerHTML = state.tabs
+      .map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
+    document.getElementById('me-tab').innerHTML = state.tabs
       .map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
     document.getElementById('tab-filter').innerHTML = '<option value="">All batches</option>' +
       state.tabs.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
@@ -202,6 +207,9 @@
     applyRosterMeta(data);
     if (data.reviewer) document.getElementById('reviewer-name').value = data.reviewer;
     if (data.exam_date) document.getElementById('exam-date').value = data.exam_date;
+    if (data.subject) document.getElementById('session-subject').value = data.subject;
+    if (data.room) document.getElementById('session-room').value = data.room;
+    if (data.walk_ins) document.getElementById('walk-ins').value = data.walk_ins;
     document.getElementById('blank-check').checked = Boolean(data.blank_as_check);
     setMsg(document.getElementById('roster-msg'), `Resumed ${data.workbook}.`, 'ok');
     applyServerPayload(data);
@@ -566,14 +574,18 @@
     ovBox.innerHTML = ovLines.join('');
 
     wrap.innerHTML = state.pages.map(p => {
-      const cls = !p.ok ? (p.needs_manual ? 'warn' : 'bad') : p.has_conflict ? 'bad' : p.has_duplicate ? 'warn' : 'ok';
+      const qWarns = p.quality_warnings || [];
+      const cls = !p.ok ? (p.needs_manual ? 'warn' : 'bad') : p.has_conflict ? 'bad' : (p.has_duplicate || qWarns.length) ? 'warn' : 'ok';
       const badge = p.has_conflict
         ? '<span class="tag t-bad" style="margin-right:6px;">Conflict</span>'
         : p.has_duplicate
           ? '<span class="tag t-warn" style="margin-right:6px;">Duplicate</span>'
-          : '';
+          : qWarns.length
+            ? '<span class="tag t-warn" style="margin-right:6px;">Check photo</span>'
+            : '';
+      const qwHtml = qWarns.map(w => `<div class="meta c-warn" style="margin-top:3px;">${esc(w)}</div>`).join('');
       return `<div class="page-item ${cls}">
-        <div class="page-info">${badge}<strong>${esc(p.name)}:</strong> ${esc(p.message)}</div>
+        <div class="page-info">${badge}<strong>${esc(p.name)}:</strong> ${esc(p.message)}${qwHtml}</div>
         <div class="page-actions">
           <button type="button" class="btn-secondary btn-sm" data-replace="${esc(p.upload_id)}">Replace</button>
           <button type="button" class="btn-secondary btn-sm btn-danger" data-remove="${esc(p.upload_id)}">Remove</button>
@@ -982,17 +994,23 @@
 
   function buildAbsenteeMessage() {
     const dt = (document.getElementById('exam-date')?.value || '').trim();
+    const subj = (document.getElementById('session-subject')?.value || '').trim();
+    const room = (document.getElementById('session-room')?.value || '').trim();
+    const walkIns = (document.getElementById('walk-ins')?.value || '').trim();
+    const headerParts = [subj, room, dt].filter(Boolean);
     const byTab = new Map();
     for (const r of state.rows) {
       if (!byTab.has(r.tab)) byTab.set(r.tab, []);
       if (r.final === 'A') byTab.get(r.tab).push(r);
     }
     const lines = [];
+    if (headerParts.length > 1) lines.push(headerParts.join(' · '));
     for (const [tab, absList] of byTab.entries()) {
       absList.sort((x, y) => String(x.roll).localeCompare(String(y.roll), undefined, { numeric: true }));
-      const label = dt ? `${tab} — ${dt}` : tab;
+      const label = (headerParts.length <= 1 && dt) ? `${tab} — ${dt}` : tab;
       lines.push(`${label} | Absent (${absList.length}): ${absList.length ? absList.map(x => x.roll).join(', ') : 'None'}`);
     }
+    if (walkIns) lines.push(`Walk-in / not on list: ${walkIns}`);
     return lines.join('\n');
   }
 
@@ -1158,6 +1176,37 @@
     document.getElementById('gs-details').hidden = locked;
     document.getElementById('dl-reason').textContent = locked ? `Disabled: ${why.join('; ')}.` : 'Ready to download or copy.';
   }
+  document.getElementById('btn-me-add')?.addEventListener('click', async () => {
+    const msg = document.getElementById('me-msg');
+    const tab = document.getElementById('me-tab').value;
+    const absent_ids = document.getElementById('me-absent').value;
+    setMsg(msg, 'Adding entries...');
+    const res = await fetch('/api/manual-entry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+      body: JSON.stringify({ tab, absent_ids }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setMsg(msg, data.error || 'Could not add manual entries.', 'err');
+      return;
+    }
+    applyServerPayload(data);
+    document.getElementById('me-absent').value = '';
+    if (data.unknown_ids?.length) {
+      setMsg(msg, `Added ${tab}. Not found on roster: ${data.unknown_ids.join(', ')}.`, 'warn');
+    } else {
+      setMsg(msg, `Added manual entries for ${tab}.`, 'ok');
+    }
+  });
+
+  ['session-subject', 'session-room', 'walk-ins'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', () => {
+      document.getElementById('absentee-preview').textContent = buildAbsenteeMessage() || 'No absent rows.';
+      scheduleAutosave(new Set());
+    });
+  });
+
   document.getElementById('exam-date')?.addEventListener('input', () => {
     document.getElementById('absentee-preview').textContent = buildAbsenteeMessage() || 'No absent rows.';
     scheduleAutosave(new Set());
@@ -1259,6 +1308,7 @@
     );
     state.gsPreviewReady = false;
     document.getElementById('btn-gs-sync').disabled = true;
-    setMsg(msg, `${lines.join(' · ')} — Saved audit log: ${data.audit_log}`, 'ok');
+    const bk = data.backup_file ? ` · Backup saved: ${data.backup_file}` : '';
+    setMsg(msg, `${lines.join(' · ')} — Saved to History: ${data.audit_log}${bk}`, 'ok');
   });
 })();
