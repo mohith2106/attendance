@@ -440,12 +440,14 @@
     });
   }
 
-  // Printable PDF links
+  // Printable PDF & Excel template links
   function updatePrintLink() {
     const tab = document.getElementById('print-tab').value;
     const paper = document.getElementById('print-paper').value;
     document.getElementById('print-link').href = `/api/printable/${encodeURIComponent(tab)}?paper=${encodeURIComponent(paper)}`;
+    document.getElementById('print-xlsx-link').href = `/api/printable-xlsx/${encodeURIComponent(tab)}?paper=${encodeURIComponent(paper)}`;
     document.getElementById('print-all-link').href = `/api/printable-all?paper=${encodeURIComponent(paper)}`;
+    document.getElementById('print-xlsx-all-link').href = `/api/printable-xlsx-all?paper=${encodeURIComponent(paper)}`;
   }
   document.getElementById('print-tab').addEventListener('change', updatePrintLink);
   document.getElementById('print-paper').addEventListener('change', updatePrintLink);

@@ -119,14 +119,16 @@
 
         <div class="roster-extras">
           <details id="print-details" class="sec-details">
-            <summary>Printable tick sheets (black on white)</summary>
+            <summary>Printable attendance sheets (PDF &amp; Excel)</summary>
             <div class="inline-row" style="margin-top:8px;">
               <select id="print-tab" class="sel" aria-label="Batch tab"></select>
               <select id="print-paper" class="sel" aria-label="Paper size">
                 {% for p in papers %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
               </select>
               <a id="print-link" class="btn-secondary btn-sm" href="#" download>Download sheet PDF</a>
-              <a id="print-all-link" class="btn-secondary btn-sm" href="/api/printable-all?paper=A4" download>All batches (.zip)</a>
+              <a id="print-xlsx-link" class="btn-secondary btn-sm" href="#" download>Download sheet Excel</a>
+              <a id="print-all-link" class="btn-secondary btn-sm" href="/api/printable-all?paper=A4" download>All batches PDF (.zip)</a>
+              <a id="print-xlsx-all-link" class="btn-secondary btn-sm" href="/api/printable-xlsx-all?paper=A4" download>All batches Excel (.xlsx)</a>
             </div>
           </details>
 

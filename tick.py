@@ -292,6 +292,12 @@ def _read_table(im):
     H, W = g.shape
     if len(cols) < 3:
         raise ValueError('could not detect P (Present) and A (Absent) columns')
+    # Drop outer paper-margin ghost columns (dark desk edge outside the table border)
+    # that lack horizontal table row lines.
+    while len(cols) > 3 and cols[-1] - cols[-2] > 20 and len(_find_grid_ys(g, cols[-2] + 6, cols[-1] - 6, H)) < 3:
+        cols = cols[:-1]
+    while len(cols) > 3 and cols[1] - cols[0] > 20 and len(_find_grid_ys(g, cols[0] + 6, cols[1] - 6, H)) < 3:
+        cols = cols[1:]
     px1, px2, ax2 = cols[-3], cols[-2], cols[-1]
     cell_w = max(20, min(px2 - px1, ax2 - px2))
     pad = max(4, min(12, cell_w // 22))
@@ -356,7 +362,27 @@ def _read_table(im):
         patch = cv2.warpPerspective(g, cv2.getPerspectiveTransform(src, dst), (CW, CH))
         inner = patch[8:CH - 8, 12:CW - 12]
         paper = np.percentile(inner, 85)
-        return float((paper - inner.astype(np.float32) > 45).mean())
+        dark = (paper - inner.astype(np.float32) > 45)
+        # If the cell contains a small printed square checkbox (e.g. Assessment Attendance Template),
+        # mask out only its thin perimeter so empty boxes read as blank while ticks inside or
+        # crossing the box are still counted. Cells without printed checkboxes are unchanged.
+        ih, iw = inner.shape[:2]
+        cnts, _ = cv2.findContours(dark.astype(np.uint8) * 255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for cnt in cnts:
+            bx, by, bw, bh = cv2.boundingRect(cnt)
+            if not (14 <= bh <= int(ih * 0.92) and 14 <= bw <= int(iw * 0.55)):
+                continue
+            cx_b, cy_b = bx + bw / 2.0, by + bh / 2.0
+            if abs(cx_b - iw / 2.0) > iw * 0.25 or abs(cy_b - ih / 2.0) > ih * 0.25:
+                continue
+            # Require hollow interior check via box-shaped solidity (empty or lightly marked checkbox)
+            if abs(bw - bh * 1.15) > bh * 0.85:
+                continue
+            keep = np.ones((ih, iw), dtype=np.uint8)
+            cv2.rectangle(keep, (bx, by), (bx + bw, by + bh), 0, thickness=5)
+            dark = dark & (keep == 1)
+            break
+        return float(dark.mean())
     min_row_h = max(14, int(step * 0.45))
     out = []
     for k in range(n_rows):

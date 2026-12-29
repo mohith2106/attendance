@@ -22,6 +22,7 @@ from flask import Flask, Response, jsonify, redirect, render_template, request, 
 import qr_svg
 import reports
 import security
+import templates_export
 import tick
 
 app = Flask(__name__)
@@ -1347,9 +1348,13 @@ def printable_pdf(tab):
     paper = request.args.get('paper', 'A4')
     if paper not in tick.PAPERS:
         paper = 'A4'
-    tab_idx = st['master']['tabs'].index(tab)
-    pdf_bytes, _ = tick.make_pdf(st['master']['by_tab'][tab], tab, paper=paper, tab_idx=tab_idx)
-    safe = security.sanitize_filename(f'tick_sheets_{tab.strip()}_{paper}.pdf')
+    if request.args.get('style') == 'aruco':
+        tab_idx = st['master']['tabs'].index(tab)
+        pdf_bytes, _ = tick.make_pdf(st['master']['by_tab'][tab], tab, paper=paper, tab_idx=tab_idx)
+    else:
+        rows = templates_export.extract_tab_rows(st['book_bytes'], tab)
+        pdf_bytes, _ = templates_export.make_template_pdf(rows, paper=paper)
+    safe = security.sanitize_filename(f'attendance_sheet_{tab.strip()}_{paper}.pdf')
     return send_file(io.BytesIO(pdf_bytes), mimetype='application/pdf', as_attachment=True, download_name=safe)
 
 
@@ -1363,12 +1368,48 @@ def printable_all_zip():
         paper = 'A4'
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-        for idx, tab in enumerate(st['master']['tabs']):
-            pdf_bytes, _ = tick.make_pdf(st['master']['by_tab'][tab], tab, paper=paper, tab_idx=idx)
-            safe = security.sanitize_filename(f'tick_sheets_{tab.strip().replace(" ", "_")}_{paper}.pdf')
+        for tab in st['master']['tabs']:
+            rows = templates_export.extract_tab_rows(st['book_bytes'], tab)
+            pdf_bytes, _ = templates_export.make_template_pdf(rows, paper=paper)
+            safe = security.sanitize_filename(f'attendance_sheet_{tab.strip().replace(" ", "_")}_{paper}.pdf')
             zf.writestr(safe, pdf_bytes)
     buf.seek(0)
-    return send_file(buf, mimetype='application/zip', as_attachment=True, download_name=f'all_tick_sheets_{paper}.zip')
+    return send_file(buf, mimetype='application/zip', as_attachment=True, download_name=f'all_attendance_sheets_{paper}.zip')
+
+
+@app.get('/api/printable-xlsx/<tab>')
+def printable_xlsx(tab):
+    _, st = _get_sid()
+    if not st['master'] or tab not in st['master']['by_tab']:
+        return jsonify({'error': 'Upload a student list first.'}), 400
+    paper = request.args.get('paper', 'A4')
+    if paper not in tick.PAPERS:
+        paper = 'A4'
+    xlsx_bytes = templates_export.make_template_xlsx(st['book_bytes'], [tab], paper=paper)
+    safe = security.sanitize_filename(f'attendance_sheet_{tab.strip()}_{paper}.xlsx')
+    return send_file(
+        io.BytesIO(xlsx_bytes),
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        as_attachment=True,
+        download_name=safe,
+    )
+
+
+@app.get('/api/printable-xlsx-all')
+def printable_xlsx_all():
+    _, st = _get_sid()
+    if not st['master']:
+        return jsonify({'error': 'Upload a student list first.'}), 400
+    paper = request.args.get('paper', 'A4')
+    if paper not in tick.PAPERS:
+        paper = 'A4'
+    xlsx_bytes = templates_export.make_template_xlsx(st['book_bytes'], st['master']['tabs'], paper=paper)
+    return send_file(
+        io.BytesIO(xlsx_bytes),
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        as_attachment=True,
+        download_name=f'all_attendance_sheets_{paper}.xlsx',
+    )
 
 
 @app.post('/api/scans')

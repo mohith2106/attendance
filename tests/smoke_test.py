@@ -406,7 +406,7 @@ def test_qr_multitab_aruco_and_hosted_mode():
             r_meta = c.get('/api/state').get_json()
             tabs = [t['name'] for t in r_meta['tabs']]
             if len(tabs) >= 2:
-                pdf_b = c.get(f'/api/printable/{tabs[1]}').data
+                pdf_b = c.get(f'/api/printable/{tabs[1]}?style=aruco').data
                 rs_up = c.post('/api/scans', headers=hdr, data={'scans': (io.BytesIO(pdf_b), 'tab2.pdf')}, content_type='multipart/form-data')
                 assert rs_up.status_code == 200
                 up_data = rs_up.get_json()
@@ -512,6 +512,57 @@ def test_faint_ink_and_edge_guards():
     print('[OK] Faint pencil, light gel, clipped-edge, ripped-corner, uncached-formula & banner/archive guards passed')
 
 
+def test_assessment_template_pdf_and_xlsx():
+    import templates_export
+    wb = openpyxl.Workbook()
+    ws = wb.active; ws.title = 'TOP Batch'
+    ws.append(['Sl No', 'Roll No.', 'Student Name', 'Email ID', 'Batch', 'LAB', 'Signature'])
+    for i in range(1, 61):
+        ws.append([i, f'240{i:02d}', f'Student {i}', f's{i}@example.com', 'TOP', f'L{(i % 3) + 1}', ''])
+    ws2 = wb.create_sheet('Group B')
+    ws2.append(['Sl No', 'Roll No', 'Student Name', 'Signature'])
+    ws2.append([1, '25001', 'No Extra Cols', ''])
+    buf = io.BytesIO(); wb.save(buf); xlsx = buf.getvalue()
+
+    with tempfile.TemporaryDirectory() as td:
+        active_dir = os.path.join(td, 'active_state')
+        os.makedirs(active_dir, mode=0o700)
+        with patch.object(web, '_active_state_dir', return_value=active_dir), \
+             patch.object(web, '_metrics_path', return_value=os.path.join(td, 'admin_metrics.json')):
+            c = web.app.test_client()
+            csrf = re.search(r'name="csrf-token" content="([^"]+)"', c.get('/').get_data(as_text=True)).group(1)
+            hdr = {'X-CSRF-Token': csrf}
+            assert c.post('/api/roster', headers=hdr, data={'roster': (io.BytesIO(xlsx), 'r.xlsx')}, content_type='multipart/form-data').status_code == 200
+            # PDF: 60 rows -> 2 pages (43/page), header repeated, valid %PDF bytes
+            rows_top = templates_export.extract_tab_rows(xlsx, 'TOP Batch')
+            assert len(rows_top) == 60 and rows_top[0]['email'] == 's1@example.com' and rows_top[0]['batch'] == 'TOP' and rows_top[0]['lab'] == 'L2'
+            pdf_b, pages = templates_export.make_template_pdf(rows_top, paper='A4')
+            assert len(pages) == 2 and pdf_b.startswith(b'%PDF')
+            assert c.get('/api/printable/TOP%20Batch?paper=A4').status_code == 200
+            # All-batches PDF zip
+            rz = c.get('/api/printable-all?paper=A4')
+            assert rz.status_code == 200
+            with zipfile.ZipFile(io.BytesIO(rz.data)) as zf:
+                assert len(zf.namelist()) == 2
+            # Single-batch Excel template
+            rx = c.get('/api/printable-xlsx/TOP%20Batch?paper=A4')
+            assert rx.status_code == 200
+            wbo = openpyxl.load_workbook(io.BytesIO(rx.data))
+            wso = wbo['TOP Batch']
+            assert wso.cell(1, 1).value == 'Assessment Attendance Template'
+            assert [wso.cell(2, ci).value for ci in range(1, 9)] == templates_export.HEADERS
+            assert wso.cell(3, 4).value == 's1@example.com' and wso.cell(3, 7).value == '□' and wso.cell(3, 8).value == '□'
+            assert wso.print_title_rows in ('1:2', '$1:$2'), repr(wso.print_title_rows)
+            assert len(wso.row_breaks.brk) == 1 and wso.row_breaks.brk[0].id == 45
+            # Multi-tab Excel template (all batches)
+            rxa = c.get('/api/printable-xlsx-all?paper=A4')
+            assert rxa.status_code == 200
+            wba = openpyxl.load_workbook(io.BytesIO(rxa.data))
+            assert wba.sheetnames == ['TOP Batch', 'Group B']
+            assert wba['Group B'].cell(3, 4).value in (None, '') and wba['Group B'].cell(3, 6).value in (None, '')
+    print('[OK] Assessment Attendance Template PDF (43/page, repeating header) & Excel exports passed')
+
+
 if __name__ == '__main__':
     test_contrast()
     test_security_helpers()
@@ -523,4 +574,5 @@ if __name__ == '__main__':
     test_new_safety_and_guide()
     test_qr_multitab_aruco_and_hosted_mode()
     test_faint_ink_and_edge_guards()
+    test_assessment_template_pdf_and_xlsx()
     print('ALL QA & SMOKE TESTS PASSED')
