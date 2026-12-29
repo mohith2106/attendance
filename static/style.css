@@ -113,6 +113,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html {
   font-size: 16px;
   scroll-behavior: smooth;
@@ -733,7 +734,13 @@ code {
   border-radius: var(--radius-sm); padding: 11px 14px; margin-top: 14px; font-size: 0.92rem;
   box-shadow: var(--sh-sm);
 }
-.autosave-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 14px; margin: 0 0 20px; }
+.autosave-bar {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 10px 16px; margin: 0 0 18px;
+  color: var(--text);
+}
+.autosave-bar #autosave-text { font-size: 0.9rem; line-height: 1.4; flex: 1 1 260px; }
+.autosave-bar #autosave-text strong { color: var(--warn); font-weight: 600; margin-right: 4px; }
 .msg-slot { margin-top: 10px; font-size: 0.88rem; }
 .msg-ok { color: var(--text); font-weight: 550; }
 .msg-err { color: var(--bad); font-weight: 550; }

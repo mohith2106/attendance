@@ -97,6 +97,7 @@ def test_static_and_js_syntax():
     assert css.count('--on-ok: #081A11;') >= 2
     assert css.count('--on-bad: #22090B;') >= 2
     assert 'filter: none !important' in css
+    assert '[hidden] { display: none !important; }' in css
 
     js_path = os.path.join(ROOT, 'static', 'app.js')
     js = open(js_path, encoding='utf-8').read()
@@ -487,7 +488,28 @@ def test_faint_ink_and_edge_guards():
     m_f = tick.build_master_roster(io.BytesIO(bf.getvalue()))
     san_f = reports.check_workbook_sanity(bf.getvalue(), m_f)
     assert len(san_f['uncached_formulas']) == 1, san_f
-    print('[OK] Faint pencil, light gel, clipped-edge, ripped-corner & uncached-formula guards passed')
+    # Autosave clear archives unfinished session into History without touching /admin export counts
+    with tempfile.TemporaryDirectory() as td:
+        active_dir = os.path.join(td, 'runs', 'active_state')
+        os.makedirs(active_dir, mode=0o700)
+        with patch.object(web, 'ROOT_DIR', td), \
+             patch.object(web, '_active_state_dir', return_value=active_dir), \
+             patch.object(web, '_metrics_path', return_value=os.path.join(td, 'runs', 'admin_metrics.json')):
+            # Create fake admin_metrics.json to verify /api/history excludes it
+            with open(os.path.join(td, 'runs', 'admin_metrics.json'), 'w') as mf:
+                mf.write('{"counts":{}}')
+            ca = web.app.test_client()
+            cs = re.search(r'name="csrf-token" content="([^"]+)"', ca.get('/').get_data(as_text=True)).group(1)
+            ha = {'X-CSRF-Token': cs}
+            assert ca.post('/api/roster', headers=ha, data={'roster': (io.BytesIO(_make_synthetic_xlsx()), 'demo.xlsx')}, content_type='multipart/form-data').status_code == 200
+            clr = ca.post('/api/autosave/clear', headers=ha).get_json()
+            assert clr['ok'] is True and clr['archived'] is True
+            assert ca.get('/api/state').get_json()['autosave'] is None
+            hist = ca.get('/api/history').get_json()['history']
+            assert len(hist) == 1 and hist[0]['target'] == 'archived' and hist[0]['workbook'] == 'demo.xlsx', hist
+            adm_stats = web._build_admin_stats()
+            assert adm_stats['counts']['audit_exports'] == 0, adm_stats['counts']
+    print('[OK] Faint pencil, light gel, clipped-edge, ripped-corner, uncached-formula & banner/archive guards passed')
 
 
 if __name__ == '__main__':

@@ -335,7 +335,74 @@ def _restore_active_state(st):
     return True
 
 
-def _clear_active_state():
+def _archive_active_state():
+    """Save a cleared unfinished session into History (runs/archived_*.json) without affecting /admin export counts."""
+    r_path, j_path = _active_paths()
+    if not os.path.exists(j_path):
+        return False
+    try:
+        with open(j_path, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        book_name = str(d.get('book_name') or '').strip()
+        if not book_name:
+            return False
+        decisions = d.get('decisions') or {}
+        tab_counts = {}
+        seen_uids = set()
+        for up in d.get('uploads', []):
+            if not up.get('ok'):
+                continue
+            for pg in up.get('pages', []):
+                if pg.get('needs_manual'):
+                    continue
+                for it in pg.get('items', []):
+                    rec = it.get('rec') or {}
+                    uid = rec.get('uid')
+                    if not uid or uid in seen_uids:
+                        continue
+                    seen_uids.add(uid)
+                    tab = rec.get('tab') or 'Sheet'
+                    tab_counts.setdefault(tab, {'P': 0, 'A': 0, 'CHECK': 0})
+                    mk = decisions.get(uid, it.get('mark'))
+                    if mk == 'P':
+                        tab_counts[tab]['P'] += 1
+                    elif mk == 'A':
+                        tab_counts[tab]['A'] += 1
+                    else:
+                        tab_counts[tab]['CHECK'] += 1
+        # Also save resumable decisions snapshot if workbook + decisions exist
+        if os.path.exists(r_path) and decisions:
+            try:
+                with open(r_path, 'rb') as rf:
+                    reports.save_session(rf.read(), d.get('reviewer', ''), decisions)
+            except Exception:
+                pass
+        runs_dir = os.path.join(ROOT_DIR, 'runs')
+        os.makedirs(runs_dir, mode=0o700, exist_ok=True)
+        security.secure_chmod(runs_dir, is_dir=True)
+        now = datetime.datetime.now().isoformat(timespec='seconds')
+        stamp = now.replace(':', '-')
+        rec_out = {
+            'timestamp': now,
+            'workbook': book_name,
+            'reviewer': str(d.get('reviewer') or ''),
+            'target': 'archived',
+            'tabs': tab_counts,
+            'overrides': [],
+            'note': 'Started over before export' if tab_counts else 'Roster only (no scans yet)',
+        }
+        ap = os.path.join(runs_dir, f'archived_{stamp}_{uuid.uuid4().hex[:6]}.json')
+        with open(ap, 'w', encoding='utf-8') as f:
+            json.dump(rec_out, f, indent=2)
+        security.secure_chmod(ap)
+        return True
+    except Exception:
+        return False
+
+
+def _clear_active_state(archive=False):
+    if archive:
+        _archive_active_state()
     r_path, j_path = _active_paths()
     for p in (r_path, j_path):
         try:
@@ -1101,9 +1168,10 @@ def autosave_clear():
     if not _check_csrf():
         return jsonify({'error': 'Session expired.'}), 403
     _, st = _get_sid()
+    archived = _archive_active_state()
     st.update(_empty_state())
-    _clear_active_state()
-    return jsonify({'ok': True})
+    _clear_active_state(archive=False)
+    return jsonify({'ok': True, 'archived': archived})
 
 
 # ── Secure opt-in Phone Upload routes ─────────────────────────────────────────
@@ -1532,7 +1600,7 @@ def get_history():
     entries = []
     if os.path.isdir(runs_dir):
         for fn in sorted(os.listdir(runs_dir), reverse=True):
-            if not fn.endswith('.json'):
+            if not fn.endswith('.json') or fn == 'admin_metrics.json':
                 continue
             full = os.path.join(runs_dir, fn)
             if not os.path.isfile(full):
@@ -1547,6 +1615,7 @@ def get_history():
                     'target': str(d.get('target', 'xlsx')),
                     'tabs': d.get('tabs') or d.get('summary') or {},
                     'overrides': len(d.get('overrides') or []),
+                    'note': str(d.get('note', '')),
                 })
             except Exception:
                 continue

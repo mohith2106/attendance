@@ -88,12 +88,16 @@
         body.innerHTML = '<p class="muted">No saved history yet. Downloaded attendance sheets appear here.</p>';
         return;
       }
-      body.innerHTML = `<table class="data-tbl"><thead><tr><th>Date</th><th>Student list</th><th>Checked by</th><th>Results</th><th>Changed</th></tr></thead><tbody>` +
+      body.innerHTML = `<table class="data-tbl"><thead><tr><th>Date</th><th>Student list</th><th>Checked by</th><th>Status / Results</th><th>Changed</th></tr></thead><tbody>` +
         list.map(h => {
-          const tabsStr = Object.entries(h.tabs || {})
-            .map(([t, s]) => `${t}: ${s.P ?? 0} P, ${s.A ?? 0} A`).join(' · ');
+          const tabEntries = Object.entries(h.tabs || {});
+          const tabsStr = tabEntries.length
+            ? tabEntries.map(([t, s]) => `${t}: ${s.P ?? 0} P, ${s.A ?? 0} A${s.CHECK ? `, ${s.CHECK} check` : ''}`).join(' · ')
+            : (h.target === 'archived' ? (h.note || 'Archived (no scans)') : '—');
+          const statusPrefix = h.target === 'archived' ? 'Archived · ' : '';
           const when = String(h.saved_at || '').replace('T', ' ');
-          return `<tr><td>${esc(when)}</td><td>${esc(h.workbook)}</td><td>${esc(h.reviewer)}</td><td>${esc(tabsStr)}</td><td>${esc(h.overrides)}</td></tr>`;
+          const rev = h.reviewer || (h.target === 'archived' ? '—' : '');
+          return `<tr><td>${esc(when)}</td><td>${esc(h.workbook)}</td><td>${esc(rev)}</td><td>${esc(statusPrefix + tabsStr)}</td><td>${esc(h.overrides)}</td></tr>`;
         }).join('') + `</tbody></table>`;
     } catch {
       body.innerHTML = '<p class="msg-err">Could not load history.</p>';
@@ -188,57 +192,95 @@
   }
 
   async function checkAutosaveOnLoad() {
+    const banner = document.getElementById('autosave-banner');
+    const txt = document.getElementById('autosave-text');
     try {
       const res = await fetch('/api/state');
       const data = await res.json();
-      if (data.autosave) {
+      if (data.autosave && data.autosave.workbook) {
         const a = data.autosave;
-        document.getElementById('autosave-text').textContent =
-          `Unfinished session found: ${a.workbook} (${a.row_count} rows, saved ${a.saved_at}).`;
-        document.getElementById('autosave-banner').hidden = false;
+        const detail = a.row_count > 0
+          ? `${a.row_count} scanned row${a.row_count === 1 ? '' : 's'}`
+          : 'roster only (no scans yet)';
+        txt.innerHTML = `<strong>Unfinished session:</strong> ${esc(a.workbook)} &middot; ${esc(detail)} &middot; saved ${esc(a.saved_at)}`;
+        banner.hidden = false;
+      } else {
+        txt.textContent = '';
+        banner.hidden = true;
       }
       lastPhoneCount = data.phone_received || 0;
-    } catch {}
+    } catch {
+      txt.textContent = '';
+      banner.hidden = true;
+    }
   }
   checkAutosaveOnLoad();
 
-  document.getElementById('btn-autosave-resume').addEventListener('click', async () => {
-    const res = await fetch('/api/autosave/resume', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
-    const data = await res.json();
-    if (!res.ok) return;
-    document.getElementById('autosave-banner').hidden = true;
-    applyRosterMeta(data);
-    if (data.reviewer) document.getElementById('reviewer-name').value = data.reviewer;
-    if (data.exam_date) document.getElementById('exam-date').value = data.exam_date;
-    if (data.subject) document.getElementById('session-subject').value = data.subject;
-    if (data.room) document.getElementById('session-room').value = data.room;
-    if (data.walk_ins) document.getElementById('walk-ins').value = data.walk_ins;
-    document.getElementById('blank-check').checked = Boolean(data.blank_as_check);
-    setMsg(document.getElementById('roster-msg'), `Resumed · ${data.workbook}`, 'ok');
-    applyServerPayload(data);
-    if (state.rows.length) showStep(3);
-    else showStep(2);
+  const btnResume = document.getElementById('btn-autosave-resume');
+  const btnClear = document.getElementById('btn-autosave-clear');
+
+  btnResume.addEventListener('click', async () => {
+    btnResume.disabled = true;
+    btnClear.disabled = true;
+    try {
+      const res = await fetch('/api/autosave/resume', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
+      const data = await res.json();
+      document.getElementById('autosave-text').textContent = '';
+      document.getElementById('autosave-banner').hidden = true;
+      if (!res.ok) {
+        setMsg(document.getElementById('roster-msg'), data.error || 'No previous session found.', 'warn');
+        showStep(1);
+        return;
+      }
+      applyRosterMeta(data);
+      if (data.reviewer) document.getElementById('reviewer-name').value = data.reviewer;
+      if (data.exam_date) document.getElementById('exam-date').value = data.exam_date;
+      if (data.subject) document.getElementById('session-subject').value = data.subject;
+      if (data.room) document.getElementById('session-room').value = data.room;
+      if (data.walk_ins) document.getElementById('walk-ins').value = data.walk_ins;
+      document.getElementById('blank-check').checked = Boolean(data.blank_as_check);
+      setMsg(document.getElementById('roster-msg'), `Resumed · ${data.workbook}`, 'ok');
+      applyServerPayload(data);
+      if (state.rows.length) showStep(3);
+      else showStep(2);
+    } finally {
+      btnResume.disabled = false;
+      btnClear.disabled = false;
+    }
   });
 
-  document.getElementById('btn-autosave-clear').addEventListener('click', async () => {
-    await fetch('/api/autosave/clear', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
-    document.getElementById('autosave-banner').hidden = true;
-    state.rosterLoaded = false;
-    state.rows = [];
-    state.pages = [];
-    state.tabs = [];
-    state.undoStack = [];
-    state.overlaps = [];
-    state.conflictCount = 0;
-    document.getElementById('roster-info').hidden = true;
-    document.getElementById('roster-msg').textContent = '';
-    document.getElementById('scans-msg').textContent = '';
-    document.getElementById('overlap-alert').hidden = true;
-    document.getElementById('page-status').innerHTML = '';
-    document.getElementById('manual-match-list').innerHTML = '';
-    document.getElementById('btn-clear-scans').hidden = true;
-    document.getElementById('to-step-3').disabled = true;
-    showStep(1);
+  btnClear.addEventListener('click', async () => {
+    btnResume.disabled = true;
+    btnClear.disabled = true;
+    try {
+      const res = await fetch('/api/autosave/clear', { method: 'POST', headers: { 'X-CSRF-Token': CSRF } });
+      const data = await res.json().catch(() => ({}));
+      document.getElementById('autosave-text').textContent = '';
+      document.getElementById('autosave-banner').hidden = true;
+      state.rosterLoaded = false;
+      state.rows = [];
+      state.pages = [];
+      state.tabs = [];
+      state.undoStack = [];
+      state.overlaps = [];
+      state.conflictCount = 0;
+      document.getElementById('roster-info').hidden = true;
+      document.getElementById('scans-msg').textContent = '';
+      document.getElementById('overlap-alert').hidden = true;
+      document.getElementById('page-status').innerHTML = '';
+      document.getElementById('manual-match-list').innerHTML = '';
+      document.getElementById('btn-clear-scans').hidden = true;
+      document.getElementById('to-step-3').disabled = true;
+      setMsg(
+        document.getElementById('roster-msg'),
+        data.archived ? 'Previous session moved to History. Ready for a new list.' : 'Ready for a new list.',
+        'ok'
+      );
+      showStep(1);
+    } finally {
+      btnResume.disabled = false;
+      btnClear.disabled = false;
+    }
   });
 
   // Phone upload dialog (opt-in via ./run.sh --phone)
@@ -446,6 +488,7 @@
     state.pages = [];
     state.undoStack = [];
     state.gsPreviewReady = false;
+    document.getElementById('autosave-text').textContent = '';
     document.getElementById('autosave-banner').hidden = true;
     const nGroups = (data.tabs || []).length;
     setMsg(msg, `Roster ready · ${data.total} students · ${nGroups} group${nGroups === 1 ? '' : 's'}`, 'ok');
