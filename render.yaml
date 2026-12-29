@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: tickline
+    name: excel-stuff
     runtime: docker
     plan: free
     region: singapore
