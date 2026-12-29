@@ -737,7 +737,7 @@
     // Sheet previews (click to zoom)
     const prevWrap = document.getElementById('preview-list');
     prevWrap.innerHTML = (data.previews || []).map(p =>
-      `<figure class="preview-fig"><figcaption class="muted">${esc(p.label)}</figcaption><img src="${esc(p.url)}" alt="${esc(p.label)}" data-zoom-title="${esc(p.label)}" /></figure>`
+      `<figure class="preview-fig"><figcaption class="muted">${esc(p.label)}</figcaption><img src="${esc(p.url)}" alt="${esc(p.label)}" data-zoom-title="${esc(p.label)}" loading="lazy" decoding="async" /></figure>`
     ).join('');
     prevWrap.querySelectorAll('img').forEach(img => {
       img.addEventListener('click', () => openLightbox(img.src, img.dataset.zoomTitle));
@@ -788,7 +788,7 @@
     el.dataset.id = String(r.id);
 
     const cropsHtml = r.crop
-      ? `<img class="crop-main" src="${esc(r.crop)}" alt="Row ${esc(r.roll)}" /><img class="crop-zoom" src="${esc(r.zoom)}" alt="Zoomed P and A boxes for ${esc(r.roll)}" />`
+      ? `<img class="crop-main" src="${esc(r.crop)}" alt="Row ${esc(r.roll)}" loading="lazy" decoding="async" /><img class="crop-zoom" src="${esc(r.zoom)}" alt="Zoomed P and A boxes for ${esc(r.roll)}" loading="lazy" decoding="async" />`
       : `<span class="muted">From saved session (no image crop).</span>`;
 
     el.innerHTML = `

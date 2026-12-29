@@ -16,3 +16,4 @@ service_account.json
 *.pdf
 runs/
 tickreader.zip
+.DS_Store

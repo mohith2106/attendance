@@ -7,9 +7,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TRUST_PROXY=1 \
     HTTPS=1
 
-# Tesseract for plain-table roll matching + minimal runtime libs for OpenCV/Pillow
+# Tesseract for plain-table roll matching, DejaVu fonts for crisp PDF tables, minimal OpenCV/Pillow libs
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \
+    fonts-dejavu-core \
     libglib2.0-0 \
     libgl1 \
     && rm -rf /var/lib/apt/lists/*
@@ -19,7 +20,7 @@ WORKDIR /app
 COPY requirements.txt requirements-deploy.txt ./
 RUN pip install -r requirements-deploy.txt
 
-COPY web.py tick.py reports.py security.py qr_svg.py ./
+COPY web.py tick.py reports.py security.py qr_svg.py templates_export.py ./
 COPY static ./static
 COPY templates ./templates
 

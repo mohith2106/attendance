@@ -563,6 +563,38 @@ def test_assessment_template_pdf_and_xlsx():
     print('[OK] Assessment Attendance Template PDF (43/page, repeating header) & Excel exports passed')
 
 
+def test_public_deploy_readiness():
+    from werkzeug.security import generate_password_hash
+    # Dockerfile must COPY every local Python module used by web.py
+    df = open(os.path.join(ROOT, 'Dockerfile'), encoding='utf-8').read()
+    for mod in ('web.py', 'tick.py', 'reports.py', 'security.py', 'qr_svg.py', 'templates_export.py'):
+        assert mod in df, f'Dockerfile missing {mod}'
+    assert 'fonts-dejavu-core' in df
+    # Security headers + JSON 404/413 handlers
+    c = web.app.test_client()
+    r_home = c.get('/')
+    assert r_home.headers.get('X-Content-Type-Options') == 'nosniff'
+    assert r_home.headers.get('X-Frame-Options') == 'DENY'
+    assert r_home.headers.get('Referrer-Policy') == 'same-origin'
+    r_404 = c.get('/api/does-not-exist')
+    assert r_404.status_code == 404 and r_404.get_json() == {'error': 'Not found.'}
+    assert r_404.headers.get('Cache-Control') == 'no-store'
+    with web.app.test_request_context('/api/scans'):
+        r_413 = web._err_too_large(None)
+        assert r_413[1] == 413 and '60 MB' in r_413[0].get_json()['error']
+    # Hashed password env var (APP_PASSWORD_HASH) works with zero plaintext env
+    pw_hash = generate_password_hash('strong-public-pass-99')
+    with patch.dict(os.environ, {'APP_PASSWORD_HASH': pw_hash}, clear=False):
+        os.environ.pop('APP_PASSWORD', None)
+        web.APP_AUTH_STATE.clear()
+        ch = web.app.test_client()
+        assert ch.get('/').status_code == 302
+        assert ch.post('/login', data={'password': 'wrong'}).status_code == 401
+        assert ch.post('/login', data={'password': 'strong-public-pass-99'}).status_code == 302
+        assert ch.get('/').status_code == 200
+    print('[OK] Dockerfile completeness, security headers, 404/413 JSON & APP_PASSWORD_HASH passed')
+
+
 if __name__ == '__main__':
     test_contrast()
     test_security_helpers()
@@ -575,4 +607,5 @@ if __name__ == '__main__':
     test_qr_multitab_aruco_and_hosted_mode()
     test_faint_ink_and_edge_guards()
     test_assessment_template_pdf_and_xlsx()
+    test_public_deploy_readiness()
     print('ALL QA & SMOKE TESTS PASSED')

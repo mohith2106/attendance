@@ -61,7 +61,21 @@ ACTIVE_SID = None
 
 
 def _configured_app_password():
-    return os.environ.get('APP_PASSWORD', '')
+    h = os.environ.get('APP_PASSWORD_HASH', '').strip()
+    if h:
+        return ('hash', h)
+    p = os.environ.get('APP_PASSWORD', '')
+    return ('plain', p) if p else None
+
+
+def _verify_configured_secret(supplied, cfg):
+    if not cfg:
+        return False
+    mode, val = cfg
+    if mode == 'hash':
+        from werkzeug.security import check_password_hash
+        return check_password_hash(val, str(supplied or ''))
+    return security.verify_password(supplied, val)
 
 
 def _active_state_dir():
@@ -485,8 +499,11 @@ def _record_event(kind, count_key=None, detail='', count_inc=1):
 
 
 def _configured_admin_password():
+    h = os.environ.get('ADMIN_PASSWORD_HASH', '').strip()
+    if h:
+        return ('hash', h)
     val = os.environ.get('ADMIN_PASSWORD', '').strip()
-    return val or None
+    return ('plain', val) if val else None
 
 
 def _is_admin_authed():
@@ -1236,7 +1253,7 @@ def login_submit():
         wait_s = int(lock_until - now)
         return render_template('login.html', csrf=session['csrf'], error=f'Too many attempts. Wait {wait_s} seconds.'), 429
     pw = request.form.get('password', '')
-    if security.verify_password(pw, expected):
+    if _verify_configured_secret(pw, expected):
         APP_AUTH_STATE.pop(ip, None)
         session['app_ok'] = True
         return redirect('/')
@@ -1924,7 +1941,7 @@ def admin_login():
         wait_s = int(ADMIN_LOCK_UNTIL - now)
         return render_template('admin.html', csrf=session['csrf'], locked=True, error=f'Too many failed attempts. Wait {wait_s} seconds.', stats=None), 429
     pw = request.form.get('password', '')
-    if security.verify_password(pw, expected):
+    if _verify_configured_secret(pw, expected):
         ADMIN_FAILS = 0
         session['admin_ok'] = True
         return render_template('admin.html', csrf=session['csrf'], locked=False, error='', stats=_build_admin_stats())
@@ -1983,6 +2000,37 @@ def admin_export_csv():
         as_attachment=True,
         download_name='admin_usage_stats.csv',
     )
+
+
+@app.after_request
+def _add_security_headers(resp):
+    resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    resp.headers.setdefault('X-Frame-Options', 'DENY')
+    resp.headers.setdefault('Referrer-Policy', 'same-origin')
+    if (request.path or '').startswith('/api/'):
+        resp.headers['Cache-Control'] = 'no-store'
+    if os.environ.get('HTTPS') == '1' or TRUST_PROXY:
+        resp.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+    return resp
+
+
+@app.errorhandler(413)
+def _err_too_large(_e):
+    return jsonify({'error': 'Upload is too large (max 60 MB total per request). Upload fewer files at once.'}), 413
+
+
+@app.errorhandler(404)
+def _err_not_found(_e):
+    if (request.path or '').startswith('/api/'):
+        return jsonify({'error': 'Not found.'}), 404
+    return 'Page not found.', 404
+
+
+@app.errorhandler(500)
+def _err_internal(_e):
+    if (request.path or '').startswith('/api/'):
+        return jsonify({'error': 'Something went wrong while processing that request. Try again.'}), 500
+    return 'Something went wrong. Please reload and try again.', 500
 
 
 if __name__ == '__main__':
